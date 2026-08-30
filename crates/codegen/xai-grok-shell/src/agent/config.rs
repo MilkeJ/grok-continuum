@@ -1352,8 +1352,10 @@ pub struct Config {
     /// Original CLI `--subagents` tri-state, preserved for re-resolution when remote settings are refreshed on /new.
     #[serde(skip)]
     pub cli_subagents: Option<bool>,
-    /// Resolved memory configuration. `None` when memory is disabled.
-    /// Resolved by [`RuntimeResolutionContext`] in [`Config::resolve_runtime_fields`].
+    /// Resolved memory configuration, including `[compaction.pruning]`.
+    /// Always `Some` after [`Config::resolve_runtime_fields`] so pruning
+    /// applies when the memory backend itself is off. Callers that need
+    /// storage/flush/dream/injection must check [`crate::config::MemoryConfig::enabled`].
     #[serde(skip)]
     pub memory_config: Option<crate::config::MemoryConfig>,
     /// CLI override: path to an agent profile (.md file with YAML frontmatter).
