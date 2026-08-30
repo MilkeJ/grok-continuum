@@ -910,9 +910,10 @@ mod tests {
         assert!(rendered.contains("<persona>"));
         assert!(rendered.contains("You are a code reviewer"));
         assert!(
-            !rendered.contains("<memory>"),
-            "memory should be absent when disabled"
+            rendered.contains("<memory>"),
+            "workspace file memory is always present for subagents"
         );
+        assert!(rendered.contains(".memory/subagents/"));
     }
     #[test]
     fn child_rendered_prompt_has_background_tasks_when_execute_available() {
