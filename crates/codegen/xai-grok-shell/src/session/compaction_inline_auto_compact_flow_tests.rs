@@ -977,6 +977,7 @@ async fn e2e_auto_compact_401_suppresses_auth_and_surfaces_reauth() {
                         context_window: 200_000,
                         percentage: 90,
                         reason_override: None,
+                        mandatory: false,
                     },
                     false,
                 )
@@ -1083,6 +1084,7 @@ async fn e2e_auto_compact_413_steps_ladder_then_sticky_size_suppress() {
                         context_window: 200_000,
                         percentage: 90,
                         reason_override: None,
+                        mandatory: false,
                     },
                     false,
                 )
@@ -1330,6 +1332,7 @@ async fn bare_manual_compact_failure_does_not_suppress_auto() {
                         context_window: 200_000,
                         percentage: 90,
                         reason_override: None,
+                        mandatory: false,
                     },
                     false,
                 )
@@ -1371,6 +1374,7 @@ async fn transient_auto_compact_failure_notifies_with_real_error() {
                         context_window: 200_000,
                         percentage: 90,
                         reason_override: None,
+                        mandatory: false,
                     },
                     false,
                 )

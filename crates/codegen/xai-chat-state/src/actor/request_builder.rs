@@ -157,7 +157,12 @@ pub(crate) fn prune_conversation(
     let mut pruned = 0usize;
 
     for item in conversation.iter_mut().rev() {
-        if matches!(item, ConversationItem::User(_)) {
+        if let ConversationItem::User(user) = item {
+            // Synthetic User items (compaction meta, reminders) are not real
+            // turns. Counting them ages real tools too fast.
+            if !user.synthetic_reason.is_human() {
+                continue;
+            }
             if seen_first_user {
                 turn_from_end += 1;
             }
@@ -258,14 +263,18 @@ fn should_soft_trim(content_len: usize, config: &PruningConfig) -> bool {
 fn hard_clear_tool_result(
     tool_result: &mut xai_grok_sampling_types::ToolResultItem,
 ) -> bool {
-    if tool_result.content.as_ref() == HARD_CLEAR_PLACEHOLDER {
-        return false;
+    let mut changed = false;
+    if tool_result.content.as_ref() != HARD_CLEAR_PLACEHOLDER
+        && tool_result.content.chars().count() > HARD_CLEAR_PLACEHOLDER.chars().count()
+    {
+        tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+        changed = true;
     }
-    if tool_result.content.chars().count() <= HARD_CLEAR_PLACEHOLDER.chars().count() {
-        return false;
+    if !tool_result.images.is_empty() {
+        tool_result.images.clear();
+        changed = true;
     }
-    tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
-    true
+    changed
 }
 
 /// Estimated tokens of the last `ToolResult`, or 0 if none exists.
@@ -659,6 +668,63 @@ mod tests {
         }
         if let ConversationItem::ToolResult(tr) = &conv[6] {
             assert_eq!(tr.content.len(), 200);
+        }
+    }
+
+    #[test]
+    fn hard_clear_strips_images() {
+        let img = xai_grok_sampling_types::ContentPart::Image {
+            url: std::sync::Arc::<str>::from("data:image/png;base64,xx"),
+        };
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            ConversationItem::tool_result_with_images("c1", "s".repeat(200), vec![img]),
+            ConversationItem::tool_result("c2", "last"),
+        ];
+        let n = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert!(n >= 1);
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert!(tr.images.is_empty());
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), "last");
+        }
+    }
+
+    #[test]
+    fn aging_skips_synthetic_user_turns() {
+        let mut conv = vec![
+            ConversationItem::user("old"),
+            ConversationItem::tool_result("old", "s".repeat(200)),
+            ConversationItem::user("mid"),
+            ConversationItem::tool_result("mid", "m".repeat(200)),
+            ConversationItem::user("now"),
+            ConversationItem::tool_result("now", "k".repeat(200)),
+            ConversationItem::user_meta("compaction leftover"),
+            ConversationItem::user_meta("another"),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 1,
+            drop_consumed_tool_bodies: true,
+            ..Default::default()
+        };
+        prune_conversation(&mut conv, &config);
+        if let ConversationItem::ToolResult(tr) = &conv[5] {
+            assert_eq!(
+                tr.content.len(),
+                200,
+                "last real turn must not age because of synthetic User items"
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
         }
     }
 }

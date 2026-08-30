@@ -180,6 +180,9 @@ pub(crate) struct CompactionConfig {
     pub prefire: PrefireState,
     /// Sticky once a forked session releases its inherited prefix under compaction pressure (see `run_compact_inner`), so it stops re-pinning it.
     pub prefix_released: AtomicBool,
+    /// After a Continuum skip, the next compact attempt at the line cannot
+    /// skip again until usage falls back under the threshold (estimate vs API).
+    pub skip_confirm_pending: AtomicBool,
     /// User/stop cancel for the current compact generation.
     pub cancel: CompactCancelGate,
 }
