@@ -522,6 +522,11 @@ impl MvpAgent {
         (admitted, merged)
     }
     /// Set the memory configuration (called from TUI after config resolution).
+    ///
+    /// Always retained, including when `config.enabled` is false, so
+    /// `[compaction.pruning]` (prune-before-compact) still reaches session
+    /// spawn. Memory storage, flush, dream, and injection gate on
+    /// `config.enabled` at spawn, not on this `Option`.
     pub fn set_memory_config(&mut self, config: crate::config::MemoryConfig) {
         *self.memory_config.get_mut() = Some(config);
     }
@@ -2483,7 +2488,7 @@ impl MvpAgent {
                 std::sync::atomic::AtomicBool::new(cfg.is_trace_upload_enabled()),
             ),
             feedback_trace_upload_grants: RefCell::new(VecDeque::new()),
-            memory_config: RefCell::new(None),
+            memory_config: RefCell::new(cfg.memory_config.clone()),
             config_watcher_path_tx: None,
             relay_sync_enabled,
             buffering_settings: RefCell::new(None),

@@ -59,6 +59,58 @@ fn configured_memory_retrieval_mode(
         Some(_) => FtsOnly,
     }
 }
+/// `[compaction.pruning]` is independent of the memory backend. A disabled
+/// `MemoryConfig` still carries prune-before-compact settings.
+fn pruning_config_for_session(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> crate::config::PruningConfig {
+    memory_config
+        .map(|mc| mc.pruning.clone())
+        .unwrap_or_default()
+}
+
+fn enabled_memory_config(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> Option<&crate::config::MemoryConfig> {
+    memory_config.filter(|mc| mc.enabled)
+}
+
+fn enabled_legacy_memory_config(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> Option<&crate::config::MemoryConfig> {
+    enabled_memory_config(memory_config).filter(|mc| mc.mode.is_legacy())
+}
+
+fn memory_flush_config_for_session(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> crate::config::MemoryFlushConfig {
+    enabled_legacy_memory_config(memory_config).map_or_else(
+        || crate::config::MemoryFlushConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        |mc| mc.flush.clone(),
+    )
+}
+
+fn idle_flush_timeout_for_session(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> Option<std::time::Duration> {
+    enabled_legacy_memory_config(memory_config)
+        .and_then(|mc| mc.flush.idle_timeout_secs)
+        .map(std::time::Duration::from_secs)
+}
+
+fn dream_check_timeout_for_session(
+    memory_config: Option<&crate::config::MemoryConfig>,
+) -> Option<std::time::Duration> {
+    enabled_legacy_memory_config(memory_config)
+        .filter(|mc| mc.dream.enabled)
+        .and_then(|mc| mc.dream.check_interval_secs)
+        .filter(|&secs| secs > 0)
+        .map(std::time::Duration::from_secs)
+}
+
 /// One 429 layer per role, never stacked, never zero: an active subagent pacer disables the sampler retry, and a
 /// disabled pacer falls back to it (a true rollback). A per-model sampler threshold overrides this policy elsewhere.
 fn subagent_sampler_rate_limit_threshold(is_subagent: bool, pacer_max_attempts: u32) -> u32 {
@@ -80,7 +132,11 @@ fn session_max_retries_source(
 mod runtime_containment_tests;
 #[cfg(test)]
 mod cli_catchall_drop_tests {
-    use super::{configured_memory_retrieval_mode, drop_cli_catchall_allows};
+    use super::{
+        configured_memory_retrieval_mode, dream_check_timeout_for_session,
+        drop_cli_catchall_allows, idle_flush_timeout_for_session,
+        memory_flush_config_for_session, pruning_config_for_session,
+    };
     use xai_grok_workspace::permission::resolution::YoloPinReason;
     const PIN: &str = YoloPinReason::DisableBypassPermissionsMode.message();
     use xai_grok_workspace::permission::rules::parse_permission_rule;
@@ -106,6 +162,34 @@ mod cli_catchall_drop_tests {
             configured_memory_retrieval_mode(Some(&config)),
             xai_grok_telemetry::events::MemoryRetrievalMode::Disabled
         );
+    }
+
+    #[test]
+    fn pruning_survives_when_memory_backend_is_off() {
+        let mut mc = crate::config::MemoryConfig::default();
+        assert!(!mc.enabled);
+        mc.pruning.prune_before_compact = true;
+        mc.pruning.prune_threshold = 10;
+        let pruning = pruning_config_for_session(Some(&mc));
+        assert!(pruning.prune_before_compact);
+        assert_eq!(pruning.prune_threshold, 10);
+        assert!(pruning.enabled);
+        assert_eq!(pruning.keep_last_n_turns, 3);
+    }
+
+    #[test]
+    fn memory_timers_and_flush_stay_off_when_memory_backend_is_off() {
+        let mc = crate::config::MemoryConfig::default();
+        assert!(!mc.enabled);
+        assert!(mc.flush.enabled);
+        assert_eq!(mc.flush.idle_timeout_secs, Some(300));
+        assert!(mc.dream.enabled);
+        assert!(idle_flush_timeout_for_session(Some(&mc)).is_none());
+        assert!(dream_check_timeout_for_session(Some(&mc)).is_none());
+        assert!(!memory_flush_config_for_session(Some(&mc)).enabled);
+        assert!(idle_flush_timeout_for_session(None).is_none());
+        let default_pruning = pruning_config_for_session(None);
+        assert!(!default_pruning.prune_before_compact);
     }
     /// Under the pin, CLI catch-all `--allow` rules (`*`, `**`) are dropped while a scoped rule (`Bash(touch *)`) survives.
     #[test]
@@ -528,10 +612,8 @@ pub(crate) async fn spawn_session_actor(
     drop(web_search_config_span);
     let embed_base_url = sampling_config.base_url.clone();
     let embed_api_key = sampling_config.api_key.clone();
-    let session_pruning_config: crate::config::PruningConfig = memory_config
-        .as_ref()
-        .map(|mc| mc.pruning.clone())
-        .unwrap_or_default();
+    let session_pruning_config: crate::config::PruningConfig =
+        pruning_config_for_session(memory_config.as_ref());
     let context_window_override = std::env::var("GROK_DEBUG_CONTEXT_WINDOW")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -1846,32 +1928,16 @@ pub(crate) async fn spawn_session_actor(
                 storage.mode().is_v2()
                     || memory_config.as_ref().is_some_and(|config| config.enabled)
             }),
-            flush_config: memory_config.as_ref().map_or_else(
-                || crate::config::MemoryFlushConfig {
-                    enabled: false,
-                    ..Default::default()
-                },
-                |mc| {
-                    if mc.mode.is_legacy() {
-                        mc.flush.clone()
-                    } else {
-                        crate::config::MemoryFlushConfig {
-                            enabled: false,
-                            idle_timeout_secs: None,
-                            ..Default::default()
-                        }
-                    }
-                },
-            ),
+            flush_config: memory_flush_config_for_session(memory_config.as_ref()),
             is_flushing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             capture_worker: std::cell::RefCell::new(None),
             dream_workers: crate::session::memory_state::V2DreamWorkers::default(),
             last_capture_failure: std::cell::RefCell::new(None),
             last_flush_compaction: std::sync::atomic::AtomicU64::new(0),
             storage: std::cell::RefCell::new(memory_storage_for_session),
-            save_on_end: memory_config
-                .as_ref()
-                .is_none_or(|mc| mc.mode.is_legacy() && mc.session.save_on_end),
+            save_on_end: memory_config.as_ref().is_none_or(|mc| {
+                mc.mode.is_legacy() && (!mc.enabled || mc.session.save_on_end)
+            }),
             backend_params: memory_backend_params_for_session,
             initial_injection_config: memory_initial_injection_config,
             context_injected: std::sync::atomic::AtomicBool::new(false),
@@ -1910,17 +1976,8 @@ pub(crate) async fn spawn_session_actor(
         rate_limit_waits: RateLimitWaitConfig::with_max_attempts(subagent_rate_limit_max_attempts),
         pending_interjections: InterjectionBuffer::new(),
         pending_skill_reminders: Mutex::new(Vec::new()),
-        idle_flush_timeout: memory_config
-            .as_ref()
-            .filter(|mc| mc.mode.is_legacy())
-            .and_then(|mc| mc.flush.idle_timeout_secs)
-            .map(std::time::Duration::from_secs),
-        dream_check_timeout: memory_config
-            .as_ref()
-            .filter(|mc| mc.mode.is_legacy() && mc.dream.enabled)
-            .and_then(|mc| mc.dream.check_interval_secs)
-            .filter(|&s| s > 0)
-            .map(std::time::Duration::from_secs),
+        idle_flush_timeout: idle_flush_timeout_for_session(memory_config.as_ref()),
+        dream_check_timeout: dream_check_timeout_for_session(memory_config.as_ref()),
         last_idle_flush_conversation_len: std::sync::atomic::AtomicUsize::new(
             initial_conversation_len,
         ),
