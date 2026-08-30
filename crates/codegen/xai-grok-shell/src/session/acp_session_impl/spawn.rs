@@ -798,7 +798,7 @@ pub(crate) async fn spawn_session_actor(
         compact_model: None,
         memory_flush_enabled: memory_config
             .as_ref()
-            .is_some_and(|mc| mc.mode.is_legacy() && mc.flush.enabled),
+            .is_some_and(|mc| mc.mode.is_legacy() && mc.enabled && mc.flush.enabled),
         wall_clock_budget_secs: crate::util::config::resolve_compaction_wall_clock_budget_secs(
             remote_settings
                 .as_ref()
