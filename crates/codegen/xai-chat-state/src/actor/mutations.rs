@@ -400,9 +400,9 @@ impl ChatStateActor {
         cleared
     }
 
-    /// Compact-time prune of live history. Reclaims bulky non-last tool
-    /// results, reseeds token totals, and reports whether the caller can skip
-    /// the summarizer pass.
+    /// Compact-time prune of live history. Reclaims non-last tool results
+    /// (any size that would shrink), reseeds token totals, and reports
+    /// whether the caller can skip the summarizer pass.
     pub(super) fn apply_pre_compact_prune(&mut self) -> crate::types::PreCompactPruneOutcome {
         use super::request_builder::{
             last_tool_result_tokens, prune_conversation_before_compact,
@@ -457,6 +457,35 @@ impl ChatStateActor {
             pruned_count,
             prune_threshold: self.pruning_config.prune_threshold,
         }
+    }
+
+    /// Persist aging prune into retained history when `drop_consumed_tool_bodies`
+    /// is on. Clone-only aging is what made the 50% gate flip and restore
+    /// blobs; reseeding `total_tokens` from the pruned estimate keeps the
+    /// next send on the low series.
+    pub(super) fn persist_aging_prune(&mut self) {
+        if !self.pruning_config.enabled || !self.pruning_config.drop_consumed_tool_bodies {
+            return;
+        }
+        let pruning_config = self.pruning_config.clone();
+        let (cleared, _) =
+            self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
+                super::request_builder::prune_conversation(conversation, &pruning_config)
+            });
+        if cleared == 0 {
+            return;
+        }
+        let tokens_before = self.state.total_tokens;
+        let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
+        self.state.estimated_tokens_since_model = 0;
+        self.state.estimate_at_last_response = base_estimate;
+        self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        tracing::info!(
+            cleared,
+            tokens_before,
+            tokens_after = self.state.total_tokens,
+            "ChatState: retained aging prune"
+        );
     }
 
     /// Approximate byte footprint of all string content in the conversation.

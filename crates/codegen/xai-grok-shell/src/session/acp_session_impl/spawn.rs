@@ -159,9 +159,11 @@ mod cli_catchall_drop_tests {
         assert!(!mc.enabled);
         mc.pruning.prune_before_compact = true;
         mc.pruning.prune_threshold = 10;
+        mc.pruning.drop_consumed_tool_bodies = true;
         let pruning = pruning_config_for_session(Some(&mc));
         assert!(pruning.prune_before_compact);
         assert_eq!(pruning.prune_threshold, 10);
+        assert!(pruning.drop_consumed_tool_bodies);
         assert!(pruning.enabled);
         assert_eq!(pruning.keep_last_n_turns, 3);
     }
@@ -179,6 +181,7 @@ mod cli_catchall_drop_tests {
         assert!(idle_flush_timeout_for_session(None).is_none());
         let default_pruning = pruning_config_for_session(None);
         assert!(!default_pruning.prune_before_compact);
+        assert!(!default_pruning.drop_consumed_tool_bodies);
     }
     /// Under the pin, CLI catch-all `--allow` rules (`*`, `**`) are dropped while
     /// a scoped rule (`Bash(touch *)`) survives.
@@ -634,6 +637,7 @@ pub(crate) async fn spawn_session_actor(
         hard_clear_age_turns: session_pruning_config.hard_clear_age_turns,
         prune_before_compact: session_pruning_config.prune_before_compact,
         prune_threshold: session_pruning_config.prune_threshold,
+        drop_consumed_tool_bodies: session_pruning_config.drop_consumed_tool_bodies,
     };
     let (chat_state_event_tx, chat_state_event_rx) = mpsc::unbounded_channel();
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn_with_pruning(

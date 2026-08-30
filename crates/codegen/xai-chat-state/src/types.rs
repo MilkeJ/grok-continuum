@@ -74,7 +74,9 @@ pub struct PruningConfig {
     pub enabled: bool,
     /// Number of recent turns whose tool results are never pruned.
     pub keep_last_n_turns: usize,
-    /// Character threshold above which old tool results are soft-trimmed.
+    /// Character threshold above which old (not last-N) tool results are
+    /// soft-trimmed when that shrinks them. Used when
+    /// `drop_consumed_tool_bodies` is false.
     pub soft_trim_threshold: usize,
     /// Characters to keep from the start of a soft-trimmed result.
     pub soft_trim_head: usize,
@@ -87,6 +89,9 @@ pub struct PruningConfig {
     /// Skip compact when remaining tokens until the compact line are at least
     /// this percent of that line (default 10).
     pub prune_threshold: u8,
+    /// When true, eligible tool bodies become a placeholder. When false,
+    /// stock excerpt (4000 gate, 1500 head + 1500 tail).
+    pub drop_consumed_tool_bodies: bool,
 }
 
 impl Default for PruningConfig {
@@ -100,6 +105,7 @@ impl Default for PruningConfig {
             hard_clear_age_turns: 10,
             prune_before_compact: false,
             prune_threshold: 10,
+            drop_consumed_tool_bodies: false,
         }
     }
 }
