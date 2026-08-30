@@ -4288,6 +4288,83 @@ async fn prune_retained_synthetic_user_does_not_advance_age() {
 }
 
 #[tokio::test]
+async fn apply_pre_compact_prune_clears_non_last_keeps_last() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: true,
+        keep_last_n_turns: 3,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+
+    handle.push_user_message(ConversationItem::user("mega"));
+    handle.increment_prompt_index();
+    handle.push_assistant_response(ConversationItem::assistant("first"));
+    handle.push_tool_result(ConversationItem::tool_result("c1", "x".repeat(10_000)));
+    handle.push_assistant_response(ConversationItem::assistant("second"));
+    handle.push_tool_result(ConversationItem::tool_result("c2", "y".repeat(8_000)));
+    let _ = handle.get_conversation_len().await;
+
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(outcome.applied);
+    assert_eq!(outcome.pruned_count, 1);
+    assert!(outcome.last_tool_tokens > 0);
+    assert!(outcome.tokens_after < outcome.tokens_before || outcome.pruned_count == 1);
+
+    let conv = handle.get_conversation().await;
+    let tools: Vec<_> = conv
+        .iter()
+        .filter_map(|i| match i {
+            ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools[0], "[Tool result omitted — too old]");
+    assert_eq!(tools[1].len(), 8_000);
+}
+
+#[tokio::test]
+async fn apply_pre_compact_prune_is_noop_when_flag_off() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: false,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+    handle.push_tool_result(ConversationItem::tool_result("c1", "x".repeat(10_000)));
+    let _ = handle.get_conversation_len().await;
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(!outcome.applied);
+    assert_eq!(outcome.pruned_count, 0);
+}
+
+#[tokio::test]
 async fn get_last_model_metadata_returns_both_fields() {
     let h = TestHarness::with_conversation(vec![
         ConversationItem::system("sys"),

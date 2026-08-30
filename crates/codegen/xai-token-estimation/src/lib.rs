@@ -77,6 +77,37 @@ pub fn exceeds_threshold(used: u64, context_window: u64, threshold_percent: u8) 
     used.saturating_mul(100) >= context_window.saturating_mul(threshold_percent as u64)
 }
 
+/// Token count at which auto-compact fires: `context_window * threshold_percent / 100`.
+///
+/// Matches the integer boundary of [`exceeds_threshold`] (`used * 100 >= cw * pct`).
+#[inline]
+pub fn compact_line_tokens(context_window: u64, threshold_percent: u8) -> u64 {
+    if context_window == 0 {
+        return 0;
+    }
+    context_window.saturating_mul(u64::from(threshold_percent)) / 100
+}
+
+/// After a pre-compact prune, skip compaction when remaining tokens until
+/// `compact_at` are at least `prune_threshold_percent` of `compact_at`.
+///
+/// Example: `compact_at = 400_000`, `prune_threshold_percent = 10` → skip
+/// when `used <= 360_000` (at least 40k remaining). A 370k post-prune total
+/// still compact; 200k continues the turn.
+#[inline]
+pub fn skip_compact_after_prune(
+    used: u64,
+    compact_at: u64,
+    prune_threshold_percent: u8,
+) -> bool {
+    if compact_at == 0 {
+        return false;
+    }
+    let remaining = compact_at.saturating_sub(used);
+    let need = compact_at.saturating_mul(u64::from(prune_threshold_percent)) / 100;
+    remaining >= need
+}
+
 /// True when `used * 100 >= context_window * threshold_percent - headroom * 100`,
 /// the scaled form of [`exceeds_threshold`] minus a token headroom.
 /// Returns `false` for `context_window == 0`.
@@ -195,6 +226,26 @@ mod tests {
         // Same shape at the other commonly-configured threshold (95%):
         assert!(exceeds_threshold(950, 1000, 95));
         assert!(!exceeds_threshold(949, 1000, 95));
+    }
+
+    #[test]
+    fn compact_line_tokens_tracks_percent_of_window() {
+        assert_eq!(compact_line_tokens(500_000, 80), 400_000);
+        assert_eq!(compact_line_tokens(500_000, 92), 460_000);
+        assert_eq!(compact_line_tokens(0, 80), 0);
+    }
+
+    #[test]
+    fn skip_compact_after_prune_uses_percent_of_compact_line() {
+        // 10% of 400k = 40k remaining required to skip.
+        assert!(!skip_compact_after_prune(370_000, 400_000, 10));
+        assert!(skip_compact_after_prune(360_000, 400_000, 10));
+        assert!(skip_compact_after_prune(200_000, 400_000, 10));
+        // Compact line moved to 460k → 10% remaining is 46k, skip at <= 414k.
+        assert_eq!(compact_line_tokens(500_000, 92), 460_000);
+        assert!(skip_compact_after_prune(414_000, 460_000, 10));
+        assert!(!skip_compact_after_prune(415_000, 460_000, 10));
+        assert!(!skip_compact_after_prune(100, 0, 10));
     }
 
     /// Property: with `headroom == 0` the helper agrees with

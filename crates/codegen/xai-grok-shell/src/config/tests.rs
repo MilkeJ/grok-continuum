@@ -467,6 +467,8 @@ soft_trim_threshold = 8000
 soft_trim_head = 3000
 soft_trim_tail = 3000
 hard_clear_age_turns = 20
+prune_before_compact = 1
+prune_threshold = 12
 "#;
         let config: toml::Value = toml::from_str(toml_str).unwrap();
         let mem = MemoryConfig::resolve(false, false, &config, None);
@@ -496,6 +498,8 @@ hard_clear_age_turns = 20
         assert!(!mem.pruning.enabled);
         assert_eq!(mem.pruning.keep_last_n_turns, 5);
         assert_eq!(mem.pruning.hard_clear_age_turns, 20);
+        assert!(mem.pruning.prune_before_compact);
+        assert_eq!(mem.pruning.prune_threshold, 12);
     });
 }
 #[test]
