@@ -786,7 +786,9 @@ pub(crate) async fn spawn_session_actor(
     let compaction_policy = xai_grok_agent::CompactionPolicy {
         auto_compact_threshold_percent: auto_compact_threshold_percent as u32,
         compact_model: None,
-        memory_flush_enabled: memory_config.as_ref().is_some_and(|mc| mc.flush.enabled),
+        memory_flush_enabled: memory_config
+            .as_ref()
+            .is_some_and(|mc| mc.enabled && mc.flush.enabled),
         wall_clock_budget_secs: crate::util::config::resolve_compaction_wall_clock_budget_secs(
             remote_settings
                 .as_ref()
