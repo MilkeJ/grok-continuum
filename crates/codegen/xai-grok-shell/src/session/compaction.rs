@@ -400,6 +400,9 @@ pub(crate) struct AutoCompactTriggerInfo {
     pub context_window: u64,
     pub percentage: u8,
     pub reason_override: Option<&'static str>,
+    /// When true, Continuum skip cannot veto this compact (force compact,
+    /// API overflow recovery). Family-switch uses `lossy_input` instead.
+    pub mandatory: bool,
 }
 /// The "always fits" lossy summarization budget (~70% of window, minus tool definitions); shared by the ladder's Lossy step and the cold Lossy start.
 fn lossy_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
@@ -2040,6 +2043,7 @@ impl SessionActor {
                 context_window: cw,
                 percentage,
                 reason_override: None,
+                mandatory: false,
             })
         } else {
             None
@@ -2097,6 +2101,15 @@ impl SessionActor {
         let estimated_total = self.chat_state_handle.get_estimated_total_tokens().await;
         self.signals_handle()
             .update_context_usage(estimated_total, cw);
+        if !xai_token_estimation::exceeds_threshold(
+            estimated_total,
+            cw,
+            self.compaction.threshold_percent.get(),
+        ) {
+            self.compaction
+                .skip_confirm_pending
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         if self.compaction.is_suppressed() {
             return None;
         }
@@ -2121,6 +2134,7 @@ impl SessionActor {
                 context_window: cw,
                 percentage,
                 reason_override: None,
+                mandatory: true,
             });
         }
         if let Some(trigger_info) = self.should_auto_compact(estimated_total, context_window) {
@@ -2161,6 +2175,7 @@ impl SessionActor {
             context_window: cw,
             percentage,
             reason_override: None,
+            mandatory: false,
         })
     }
     /// On model change: clear sticky/other suppress and compact if the window shrank.
@@ -2240,7 +2255,20 @@ impl SessionActor {
     async fn maybe_skip_compact_after_prune(
         &self,
         trigger_info: &AutoCompactTriggerInfo,
+        lossy_input: bool,
     ) -> bool {
+        if lossy_input || trigger_info.mandatory {
+            return false;
+        }
+        if self
+            .compaction
+            .skip_confirm_pending
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::info!("pre-compact skip confirmation: compacting after a skipped pass");
+            let _ = self.chat_state_handle.apply_pre_compact_prune().await;
+            return false;
+        }
         let outcome = self.chat_state_handle.apply_pre_compact_prune().await;
         if !outcome.applied {
             return false;
@@ -2275,7 +2303,13 @@ impl SessionActor {
         if still_over_window {
             return false;
         }
-        enough_headroom
+        if enough_headroom {
+            self.compaction
+                .skip_confirm_pending
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        false
     }
 
     pub(crate) async fn run_compact_only(
@@ -2284,7 +2318,10 @@ impl SessionActor {
         lossy_input: bool,
     ) -> Result<(), acp::Error> {
         use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
-        if self.maybe_skip_compact_after_prune(&trigger_info).await {
+        if self
+            .maybe_skip_compact_after_prune(&trigger_info, lossy_input)
+            .await
+        {
             return Ok(());
         }
         let (_cancel, _cancel_scope) = self.compaction.cancel.enter();
