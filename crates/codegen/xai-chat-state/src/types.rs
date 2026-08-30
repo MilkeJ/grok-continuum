@@ -82,6 +82,11 @@ pub struct PruningConfig {
     pub soft_trim_tail: usize,
     /// Turn age after which tool results are hard-cleared (replaced with placeholder).
     pub hard_clear_age_turns: usize,
+    /// When auto-compact would fire, prune tool results first (Continuum).
+    pub prune_before_compact: bool,
+    /// Skip compact when remaining tokens until the compact line are at least
+    /// this percent of that line (default 10).
+    pub prune_threshold: u8,
 }
 
 impl Default for PruningConfig {
@@ -93,8 +98,25 @@ impl Default for PruningConfig {
             soft_trim_head: 1500,
             soft_trim_tail: 1500,
             hard_clear_age_turns: 10,
+            prune_before_compact: false,
+            prune_threshold: 10,
         }
     }
+}
+
+/// Result of a compact-time tool-result prune (request-copy is not enough:
+/// later samples and the summarizer must see the reclaimed history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreCompactPruneOutcome {
+    /// False when pruning is disabled or `prune_before_compact` is off.
+    pub applied: bool,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    /// Estimated tokens of the last tool result, which is never reclaimed
+    /// in this pass (it may not have been reasoned yet).
+    pub last_tool_tokens: u64,
+    pub pruned_count: usize,
+    pub prune_threshold: u8,
 }
 
 /// Where the session's current api_key came from.
