@@ -394,10 +394,25 @@ mod tests {
     // ── Memory section ──────────────────────────────────────────────
 
     #[test]
-    fn test_memory_enabled_does_not_render_memory_section() {
-        // The <memory> section was removed from the minimal base prompt.
-        // Even when the memory tools are registered AND memory_enabled=true, the trimmed template must not render a memory section
-        // (Complements test_memory_disabled_omits_memory_section, which covers the default.)
+    fn test_base_prompt_always_renders_workspace_file_memory() {
+        // Continuum: `.index.md` / `.memory/` in the session working directory.
+        // Not gated on product memory tools.
+        let prompt = render_base(&default_renderer(), &default_placeholders());
+        assert!(
+            prompt.contains("<memory>"),
+            "workspace file memory must always be in the primary prompt"
+        );
+        assert!(prompt.contains(".index.md"));
+        assert!(prompt.contains(".memory/"));
+        assert!(
+            !prompt.contains("memory_search"),
+            "product memory tool names must not appear in the primary prompt"
+        );
+        assert!(!prompt.contains("memory_get"));
+    }
+
+    #[test]
+    fn test_memory_tools_do_not_appear_in_primary_prompt() {
         let tools: HashMap<ToolKind, String> = [
             (ToolKind::Read, "read_file".to_string()),
             (ToolKind::MemorySearch, "memory_search".to_string()),
@@ -408,27 +423,12 @@ mod tests {
         let mut p = default_placeholders();
         p["memory_enabled"] = serde_json::json!(true);
         let prompt = render_base(&r, &p);
-        assert!(
-            !prompt.contains("<memory>"),
-            "Memory section was removed from the minimal prompt"
-        );
+        assert!(prompt.contains("<memory>"));
         assert!(
             !prompt.contains("memory_search"),
-            "memory tool names must not appear once the memory section is gone"
+            "primary prompt uses workspace files, not product memory tools"
         );
-        assert!(
-            !prompt.contains("memory_get"),
-            "memory tool names must not appear once the memory section is gone"
-        );
-    }
-
-    #[test]
-    fn test_memory_disabled_omits_memory_section() {
-        let prompt = render_base(&default_renderer(), &default_placeholders());
-        assert!(
-            !prompt.contains("<memory>"),
-            "Memory section must be omitted"
-        );
+        assert!(!prompt.contains("memory_get"));
     }
 
     #[test]
