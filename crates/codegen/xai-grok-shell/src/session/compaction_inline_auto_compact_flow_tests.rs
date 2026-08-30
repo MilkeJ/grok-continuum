@@ -132,6 +132,7 @@ async fn create_test_actor(
             tool_choice: crate::util::config::CompactionToolChoice::Auto,
             prefire: crate::session::compaction_config::PrefireState::default(),
             prefix_released: std::sync::atomic::AtomicBool::new(false),
+            skip_confirm_pending: std::sync::atomic::AtomicBool::new(false),
             cancel: Default::default(),
         },
         memory: crate::session::memory_state::SessionMemory {
@@ -827,6 +828,7 @@ async fn e2e_auto_compact_401_suppresses_auth_and_surfaces_reauth() {
                         tokens_used: 180_000,
                         context_window: 200_000,
                         percentage: 90,
+                        mandatory: false,
                     },
                     false,
                 )
@@ -1088,6 +1090,7 @@ async fn bare_manual_compact_failure_does_not_suppress_auto() {
                         tokens_used: 180_000,
                         context_window: 200_000,
                         percentage: 90,
+                        mandatory: false,
                     },
                     false,
                 )
@@ -1128,6 +1131,7 @@ async fn transient_auto_compact_failure_notifies_with_real_error() {
                         tokens_used: 180_000,
                         context_window: 200_000,
                         percentage: 90,
+                        mandatory: false,
                     },
                     false,
                 )

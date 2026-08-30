@@ -134,6 +134,7 @@ impl SessionActor {
                     estimated_total_tokens,
                     context_window,
                 ),
+                mandatory: true,
             };
             tracing::info!("Family-switch compact: -> {}", sampling_config.model);
             if let Err(e) = self.run_compact_only(trigger_info, true).await {
