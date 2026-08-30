@@ -138,6 +138,7 @@ fn compaction_pruning_resolves_when_memory_is_disabled() {
 [compaction.pruning]
 prune_before_compact = true
 prune_threshold = 10
+drop_consumed_tool_bodies = true
 "#;
         let config: toml::Value = toml::from_str(toml_str).unwrap();
         let mem = MemoryConfig::resolve(false, false, &config, None);
@@ -145,6 +146,7 @@ prune_threshold = 10
         assert!(mem.pruning.enabled);
         assert!(mem.pruning.prune_before_compact);
         assert_eq!(mem.pruning.prune_threshold, 10);
+        assert!(mem.pruning.drop_consumed_tool_bodies);
         assert_eq!(mem.pruning.keep_last_n_turns, 3);
     });
 }
