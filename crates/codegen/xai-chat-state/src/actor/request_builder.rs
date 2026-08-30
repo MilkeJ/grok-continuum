@@ -27,6 +27,13 @@ impl ChatStateActor {
         conv_id: String,
         req_id: String,
     ) -> ConversationRequest {
+        if should_prune(
+            self.state.total_tokens,
+            self.state.sampling_config.context_window,
+        ) && self.pruning_config.drop_consumed_tool_bodies
+        {
+            self.persist_aging_prune();
+        }
         let mut memory_reminder = memory_reminder;
         if let Some(reminder) = memory_reminder.as_deref()
             && persist_memory_reminder
@@ -121,15 +128,25 @@ pub(crate) fn should_prune(total_tokens: u64, context_window: std::num::NonZeroU
     total_tokens > context_window.get() / 2
 }
 
-/// Prune old, large tool results from the conversation in place.
+/// Prune old tool results from the conversation in place.
 /// Turn age is estimated by walking backward and counting `User` items.
-pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: &PruningConfig) {
+///
+/// `drop_consumed_tool_bodies`: eligible bodies (outside `keep_last_n_turns`)
+/// become a placeholder. Otherwise stock excerpt — soft-trim blobs over
+/// `soft_trim_threshold` when that shrinks them; leave smaller ones.
+///
+/// Returns how many tool results were rewritten.
+pub(crate) fn prune_conversation(
+    conversation: &mut [ConversationItem],
+    config: &PruningConfig,
+) -> usize {
     if !config.enabled {
-        return;
+        return 0;
     }
 
     let mut turn_from_end: usize = 0;
     let mut seen_first_user = false;
+    let mut pruned = 0usize;
 
     for item in conversation.iter_mut().rev() {
         if matches!(item, ConversationItem::User(_)) {
@@ -151,31 +168,39 @@ pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: 
 
         // Hard clear: very old tool results → replace entirely.
         if turn_from_end >= config.hard_clear_age_turns {
-            if tool_result.content.as_ref() != HARD_CLEAR_PLACEHOLDER {
-                tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+            if hard_clear_tool_result(tool_result) {
+                pruned += 1;
             }
             continue;
         }
 
-        // Soft trim: large tool results → keep head + tail.
-        let content_len = tool_result.content.chars().count();
-        if content_len > config.soft_trim_threshold {
+        if config.drop_consumed_tool_bodies {
+            if hard_clear_tool_result(tool_result) {
+                pruned += 1;
+            }
+            continue;
+        }
+
+        // Stock excerpt: large results only, and only when trim shrinks them.
+        if should_soft_trim(tool_result.content.chars().count(), config) {
             let head = safe_char_slice(&tool_result.content, 0, config.soft_trim_head);
             let tail = safe_char_slice_tail(&tool_result.content, config.soft_trim_tail);
             tool_result.content =
                 std::sync::Arc::<str>::from(format!("{head}{SOFT_TRIM_SEPARATOR}{tail}"));
+            pruned += 1;
         }
     }
+    pruned
 }
 
-/// Compact-time prune: reclaim bulky tool results **inside the live turn**,
-/// except the last tool result (it may not have been reasoned yet; dropping
-/// it makes the model re-fetch and loop).
+/// Compact-time prune: reclaim tool results **inside the live turn**, except
+/// the last tool result (it may not have been reasoned yet; dropping it
+/// makes the model re-fetch and loop).
 ///
 /// `keep_last_n_turns` does not apply here — that fence is what makes a
-/// mega-turn overflow. Large non-last results are hard-cleared to the same
-/// placeholder as age-based prune so the summarizer (if compact still runs)
-/// sees a smaller prefix.
+/// mega-turn overflow. With `drop_consumed_tool_bodies`, every non-last
+/// body that would shrink is hard-cleared; otherwise only blobs over
+/// `soft_trim_threshold` (stock bulky-only).
 ///
 /// Returns how many tool results were rewritten.
 pub(crate) fn prune_conversation_before_compact(
@@ -198,16 +223,41 @@ pub(crate) fn prune_conversation_before_compact(
         let ConversationItem::ToolResult(tool_result) = &mut conversation[i] else {
             continue;
         };
-        if tool_result.content.as_ref() == HARD_CLEAR_PLACEHOLDER {
-            continue;
-        }
         let content_len = tool_result.content.chars().count();
-        if content_len > config.soft_trim_threshold {
-            tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+        let eligible = config.drop_consumed_tool_bodies
+            || content_len > config.soft_trim_threshold;
+        if eligible && hard_clear_tool_result(tool_result) {
             pruned += 1;
         }
     }
     pruned
+}
+
+fn soft_trim_replacement_chars(config: &PruningConfig) -> usize {
+    config
+        .soft_trim_head
+        .saturating_add(config.soft_trim_tail)
+        .saturating_add(SOFT_TRIM_SEPARATOR.chars().count())
+}
+
+fn should_soft_trim(content_len: usize, config: &PruningConfig) -> bool {
+    content_len > config.soft_trim_threshold
+        && content_len > soft_trim_replacement_chars(config)
+}
+
+/// Replace tool content with the hard-clear placeholder when that shrinks it.
+/// Returns `true` when content changed.
+fn hard_clear_tool_result(
+    tool_result: &mut xai_grok_sampling_types::ToolResultItem,
+) -> bool {
+    if tool_result.content.as_ref() == HARD_CLEAR_PLACEHOLDER {
+        return false;
+    }
+    if tool_result.content.chars().count() <= HARD_CLEAR_PLACEHOLDER.chars().count() {
+        return false;
+    }
+    tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+    true
 }
 
 /// Estimated tokens of the last `ToolResult`, or 0 if none exists.
@@ -379,6 +429,64 @@ mod tests {
     }
 
     #[test]
+    fn before_compact_clears_small_non_last_tools() {
+        let small = "s".repeat(200);
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            ConversationItem::tool_result("c1", small.clone()),
+            ConversationItem::tool_result("c2", "last"),
+        ];
+        let n = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(n, 1);
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), "last", "last tool is kept even if small");
+        }
+    }
+
+    #[test]
+    fn compact_stock_excerpt_leaves_small_non_last() {
+        let small = "s".repeat(200);
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            ConversationItem::tool_result("c1", small.clone()),
+            ConversationItem::tool_result("c2", "x".repeat(10_000)),
+            ConversationItem::tool_result("c3", "last"),
+        ];
+        let n = prune_conversation_before_compact(&mut conv, &PruningConfig::default());
+        assert_eq!(n, 1, "stock compact-time prune only drops bulky bodies");
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), small);
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+    }
+
+    #[test]
+    fn before_compact_does_not_inflate_tiny_tools() {
+        let tiny = "ok";
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            ConversationItem::tool_result("c1", tiny),
+            ConversationItem::tool_result("c2", "y".repeat(5_000)),
+        ];
+        let n = prune_conversation_before_compact(&mut conv, &PruningConfig::default());
+        assert_eq!(n, 0);
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), tiny);
+        }
+    }
+
+    #[test]
     fn before_compact_is_noop_when_pruning_disabled() {
         let mut conv = vec![ConversationItem::tool_result("c1", "x".repeat(10_000))];
         let config = PruningConfig {
@@ -421,31 +529,128 @@ mod tests {
     }
 
     #[test]
-    fn aging_keeps_small_old_results_compact_clears_only_bulky() {
-        let small = "tiny result";
+    fn aging_and_compact_clear_small_old_tools_keep_last_turn() {
+        let small = "s".repeat(200);
+        // Aging counts User items backward, so tools of U0 are only age>=1
+        // after a later User is seen: [U0, tools, U1, tools, U2, last].
         let mut conv = vec![
             ConversationItem::user("old"),
-            ConversationItem::tool_result("small", small),
+            ConversationItem::tool_result("small", small.clone()),
             ConversationItem::tool_result("big", "x".repeat(10_000)),
+            ConversationItem::user("mid"),
+            ConversationItem::tool_result("mid", "m".repeat(200)),
             ConversationItem::user("now"),
             ConversationItem::tool_result("last", "y".repeat(5_000)),
         ];
         let config = PruningConfig {
             keep_last_n_turns: 1,
             hard_clear_age_turns: 10,
+            drop_consumed_tool_bodies: true,
             ..Default::default()
         };
         let n = prune_conversation_before_compact(&mut conv, &config);
-        assert_eq!(n, 1, "only the bulky non-last result is compact-cleared");
+        assert_eq!(n, 3, "compact-time prune clears every non-last tool that shrinks");
+        if let ConversationItem::ToolResult(tr) = &conv[6] {
+            assert_eq!(tr.content.len(), 5_000);
+        }
+
+        let mut aging_only = vec![
+            ConversationItem::user("old"),
+            ConversationItem::tool_result("small", small),
+            ConversationItem::tool_result("big", "x".repeat(10_000)),
+            ConversationItem::user("mid"),
+            ConversationItem::tool_result("mid", "m".repeat(200)),
+            ConversationItem::user("now"),
+            ConversationItem::tool_result("kept_small", "k".repeat(200)),
+        ];
+        prune_conversation(&mut aging_only, &config);
+        if let ConversationItem::ToolResult(tr) = &aging_only[1] {
+            assert_eq!(
+                tr.content.as_ref(),
+                HARD_CLEAR_PLACEHOLDER,
+                "aging hard-clears small tools outside keep_last_n_turns"
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &aging_only[2] {
+            assert_eq!(
+                tr.content.as_ref(),
+                HARD_CLEAR_PLACEHOLDER,
+                "drop_consumed_tool_bodies hard-clears large middle-band bodies too"
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &aging_only[4] {
+            assert_eq!(tr.content.len(), 200, "keep-window small tools stay");
+        }
+        if let ConversationItem::ToolResult(tr) = &aging_only[6] {
+            assert_eq!(tr.content.len(), 200, "last-N small tools stay");
+        }
+    }
+
+    #[test]
+    fn aging_does_not_inflate_when_soft_trim_threshold_is_zero() {
+        let short = "s".repeat(200);
+        let mut conv = vec![
+            ConversationItem::user("old"),
+            ConversationItem::tool_result("short", short),
+            ConversationItem::user("mid"),
+            ConversationItem::tool_result("mid", "m".repeat(200)),
+            ConversationItem::user("now"),
+            ConversationItem::tool_result("keep", "k".repeat(200)),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 1,
+            hard_clear_age_turns: 10,
+            soft_trim_threshold: 0,
+            drop_consumed_tool_bodies: true,
+            ..Default::default()
+        };
         prune_conversation(&mut conv, &config);
         if let ConversationItem::ToolResult(tr) = &conv[1] {
-            assert_eq!(tr.content.as_ref(), small, "small old tools survive both prunes");
+            assert_eq!(
+                tr.content.as_ref(),
+                HARD_CLEAR_PLACEHOLDER,
+                "threshold 0 must hard-clear, not head+tail duplicate"
+            );
+            assert!(
+                !tr.content.contains(SOFT_TRIM_SEPARATOR),
+                "short tools must not be expanded by soft-trim"
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[5] {
+            assert_eq!(tr.content.as_ref(), "k".repeat(200));
+        }
+    }
+
+    #[test]
+    fn stock_excerpt_keeps_small_and_soft_trims_large() {
+        let small = "s".repeat(200);
+        let mut conv = vec![
+            ConversationItem::user("old"),
+            ConversationItem::tool_result("small", small.clone()),
+            ConversationItem::tool_result("big", "x".repeat(10_000)),
+            ConversationItem::user("mid"),
+            ConversationItem::tool_result("mid", "m".repeat(200)),
+            ConversationItem::user("now"),
+            ConversationItem::tool_result("keep", "k".repeat(200)),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 1,
+            hard_clear_age_turns: 10,
+            drop_consumed_tool_bodies: false,
+            ..Default::default()
+        };
+        prune_conversation(&mut conv, &config);
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), small, "stock aging leaves small bodies");
         }
         if let ConversationItem::ToolResult(tr) = &conv[2] {
-            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+            assert!(
+                tr.content.contains(SOFT_TRIM_SEPARATOR),
+                "stock aging still excerpts large bodies"
+            );
         }
-        if let ConversationItem::ToolResult(tr) = &conv[4] {
-            assert_eq!(tr.content.len(), 5_000);
+        if let ConversationItem::ToolResult(tr) = &conv[6] {
+            assert_eq!(tr.content.len(), 200);
         }
     }
 }
