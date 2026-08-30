@@ -1280,6 +1280,7 @@ impl SessionActor {
                     context_window: cw,
                     percentage,
                     reason_override: None,
+                    mandatory: true,
                 };
                 if let Err(e) = self.run_compact_only(trigger_info, false).await {
                     if Self::is_auth_compact_error(&e) {

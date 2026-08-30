@@ -75,12 +75,24 @@ pub(crate) struct InspectReport {
     pub mcp_servers: Vec<McpServerEntry>,
     pub lsp_servers: Vec<LspServerEntry>,
     pub config_sources: ConfigSources,
+    /// `[compaction.pruning]` as resolved from user config (works with memory off).
+    pub compaction_pruning: CompactionPruningReport,
     pub external_compat: ExternalCompatReport,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub config_warnings: Vec<crate::agent::config_model_override_parse::ConfigWarning>,
     /// Invalid or ignored `[mcp_servers.*]` entries.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_config_problems: Vec<crate::util::config::McpServerConfigProblem>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompactionPruningReport {
+    pub enabled: bool,
+    pub prune_before_compact: bool,
+    pub drop_consumed_tool_bodies: bool,
+    pub prune_threshold: u8,
+    pub keep_last_n_turns: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -503,6 +515,17 @@ async fn build_report(cwd: &Path) -> InspectReport {
         mcp_servers: mcp,
         lsp_servers: lsp,
         config_sources: configs,
+        compaction_pruning: {
+            let mem =
+                crate::config::MemoryConfig::resolve(false, false, &effective_config, None);
+            CompactionPruningReport {
+                enabled: mem.pruning.enabled,
+                prune_before_compact: mem.pruning.prune_before_compact,
+                drop_consumed_tool_bodies: mem.pruning.drop_consumed_tool_bodies,
+                prune_threshold: mem.pruning.prune_threshold,
+                keep_last_n_turns: mem.pruning.keep_last_n_turns,
+            }
+        },
         external_compat,
         config_warnings,
         mcp_config_problems,
@@ -1517,6 +1540,23 @@ fn print_human(r: &InspectReport, out: &mut impl Write) -> std::io::Result<()> {
         "  {TREE} Project trusted: {}",
         if r.project_trusted { "yes" } else { "no" }
     )?;
+
+    writeln!(out)?;
+    writeln!(out, "  Compaction pruning")?;
+    let p = &r.compaction_pruning;
+    writeln!(out, "  {TREE} enabled: {}", p.enabled)?;
+    writeln!(
+        out,
+        "  {TREE} prune_before_compact: {}",
+        p.prune_before_compact
+    )?;
+    writeln!(
+        out,
+        "  {TREE} drop_consumed_tool_bodies: {}",
+        p.drop_consumed_tool_bodies
+    )?;
+    writeln!(out, "  {TREE} prune_threshold: {}", p.prune_threshold)?;
+    writeln!(out, "  {TREE} keep_last_n_turns: {}", p.keep_last_n_turns)?;
 
     print_section(out, "Project Instructions", &r.project_instructions, |f| {
         let status = disabled_compat_tags(f.disabled, f.compatibility_status);
@@ -2836,6 +2876,13 @@ mod tests {
             mcp_servers: vec![],
             lsp_servers: vec![],
             config_sources: ConfigSources { layers: vec![] },
+            compaction_pruning: CompactionPruningReport {
+                enabled: true,
+                prune_before_compact: false,
+                drop_consumed_tool_bodies: false,
+                prune_threshold: 10,
+                keep_last_n_turns: 3,
+            },
             external_compat: ExternalCompatReport {
                 remote_settings_loaded: false,
                 cells: vec![],

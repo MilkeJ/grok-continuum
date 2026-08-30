@@ -162,6 +162,7 @@ impl SessionActor {
                 reason_override: Some(
                     crate::extensions::notification::MODEL_FAMILY_SWITCH_COMPACT_BANNER,
                 ),
+                mandatory: true,
             };
             tracing::info!("Family-switch compact: -> {}", sampling_config.model);
             if let Err(e) = self.run_compact_only(trigger_info, true).await {
