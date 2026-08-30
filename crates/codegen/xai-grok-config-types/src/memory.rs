@@ -148,6 +148,9 @@ pub struct PruningSettings {
     #[serde(default, deserialize_with = "deserialize_opt_boolish")]
     pub prune_before_compact: Option<bool>,
     pub prune_threshold: Option<u8>,
+    /// `true`/`false` or `1`/`0`. Default off (stock 4000 / head+tail excerpt).
+    #[serde(default, deserialize_with = "deserialize_opt_boolish")]
+    pub drop_consumed_tool_bodies: Option<bool>,
 }
 
 /// Index and chunking configuration (`[memory.index]`).
@@ -299,7 +302,7 @@ where
     Ok(v.map(|x| x.clamp(0.0, 1.0)))
 }
 
-/// Accept TOML `true`/`false` or `1`/`0` for `prune_before_compact`.
+/// Accept TOML `true`/`false` or `1`/`0` for pruning bools.
 fn deserialize_opt_boolish<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -332,7 +335,7 @@ where
                 0 => Ok(Some(false)),
                 1 => Ok(Some(true)),
                 other => Err(E::custom(format!(
-                    "prune_before_compact must be 0 or 1, got {other}"
+                    "value must be 0 or 1, got {other}"
                 ))),
             }
         }
@@ -342,7 +345,7 @@ where
                 0 => Ok(Some(false)),
                 1 => Ok(Some(true)),
                 other => Err(E::custom(format!(
-                    "prune_before_compact must be 0 or 1, got {other}"
+                    "value must be 0 or 1, got {other}"
                 ))),
             }
         }
@@ -544,6 +547,10 @@ pub struct PruningConfig {
     /// Skip compact when remaining tokens until the compact line are at least
     /// this percent of that line.
     pub prune_threshold: u8,
+    /// When true, eligible tool *bodies* collapse to a placeholder (calls and
+    /// reasoning stay). When false, stock excerpt: soft-trim blobs over
+    /// `soft_trim_threshold`, leave smaller ones.
+    pub drop_consumed_tool_bodies: bool,
 }
 
 impl Default for PruningConfig {
@@ -557,6 +564,7 @@ impl Default for PruningConfig {
             hard_clear_age_turns: 10,
             prune_before_compact: false,
             prune_threshold: 10,
+            drop_consumed_tool_bodies: false,
         }
     }
 }
@@ -864,6 +872,9 @@ impl MemoryConfig {
                     .prune_threshold
                     .map(|pct| pct.min(100))
                     .unwrap_or(defaults.pruning.prune_threshold),
+                drop_consumed_tool_bodies: pruning
+                    .drop_consumed_tool_bodies
+                    .unwrap_or(defaults.pruning.drop_consumed_tool_bodies),
             },
             root_dir_override: None,
             flat_memory_root: false,
@@ -963,5 +974,13 @@ mod tests {
         );
         assert!(resolved.pruning.prune_before_compact);
         assert_eq!(resolved.pruning.prune_threshold, 10);
+        assert!(!resolved.pruning.drop_consumed_tool_bodies);
+        let drop_on = MemoryConfig::resolve(
+            false,
+            false,
+            &toml::from_str("[compaction.pruning]\ndrop_consumed_tool_bodies = 1\n").unwrap(),
+            None,
+        );
+        assert!(drop_on.pruning.drop_consumed_tool_bodies);
     }
 }

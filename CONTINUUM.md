@@ -1,8 +1,8 @@
 # Grok Continuum
 
-Unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. External PRs are not accepted there; this tree is a local/GitHub fork (`MilkeJ/grok-continuum`).
+Unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. External PRs are not accepted on upstream or on this fork (`MilkeJ/grok-continuum`): no issues, discussions, or pull requests.
 
-When auto-compaction would fire, Continuum can prune bulky tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
+When auto-compaction would fire, Continuum can prune tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
 
 ## Policy
 
@@ -10,17 +10,22 @@ Config lives under `[compaction.pruning]` (same table as stock aging prune):
 
 ```toml
 [compaction.pruning]
-prune_before_compact = true    # or 1; default false / 0
-prune_threshold = 10           # percent remaining of the compact line
+prune_before_compact = true         # or 1; default false / 0
+prune_threshold = 10                # percent remaining of the compact line
+drop_consumed_tool_bodies = true    # or 1; default false / 0 (stock 4000 / head+tail excerpt)
 ```
 
 `keep_last_n_turns` is **not** the mega-turn solution. It is a user-turn fence. A single long turn has `turn_from_end == 0`, so aging prune never touches the blobs that overflowed it.
+
+Tool **records** (`assistant.tool_calls` name + args, `tool_call_id`, reasoning siblings) are never pruned. Only tool **bodies** (`tool_result.content`) are.
+
+When `drop_consumed_tool_bodies` is on, eligible bodies collapse to `[Tool result omitted — too old]` (tiny results shorter than that placeholder are left so prune cannot inflate them). Off restores stock excerpt: outside `keep_last_n_turns`, blobs over `soft_trim_threshold` keep 1500 head + 1500 tail; smaller bodies stay.
 
 When `prune_before_compact` is on and auto-compact would run:
 
 1. Run a compact-time prune on **retained** history (not only the API clone).
 2. Never drop the **last** tool result (it may not have been reasoned; dropping it causes a refetch loop).
-3. Hard-clear other large tool results (over `soft_trim_threshold` chars) to `[Tool result omitted — too old]`.
+3. With `drop_consumed_tool_bodies`, hard-clear every other body that would shrink. Off: hard-clear only bulky bodies over `soft_trim_threshold`.
 4. Recompute tokens. Compact line `compact_at` is `context_window * auto_compact_threshold_percent / 100` (400k on a 500k window at 80%; if that line moves to 460k, the 10% remaining requirement moves with it).
 5. Skip compact when remaining tokens until `compact_at` are **≥ `prune_threshold`% of `compact_at`**. Example: 370k after prune of 400k still compact (30k remaining < 40k); 200k continues the turn.
 6. If after prune the total still exceeds the **full** context window, compact anyway (cannot sample).
@@ -45,9 +50,10 @@ Enable the policy in Grok config (`~/.grok/config.toml`, or a dedicated `GROK_HO
 [compaction.pruning]
 prune_before_compact = true
 prune_threshold = 10
+drop_consumed_tool_bodies = true
 ```
 
-Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging prune (`keep_last_n_turns`, the 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs. Compact-time prune is the extra pass at the compact line: it hard-clears bulky non-last tool results **in retained history**, including the live mega-turn that aging will not touch. After a skip, those clears persist, so a later sample cannot restore the blobs just because usage reseeds below 50% and aging turns off. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
+Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history and reseeds `total_tokens` from the pruned estimate, so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept). Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
 
 ## Remotes
 

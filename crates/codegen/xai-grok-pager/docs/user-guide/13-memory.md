@@ -400,12 +400,13 @@ You configure pruning under `[compaction]`, not `[memory]`, because it is a comp
 |-----|---------|-------------|
 | `enabled` | `true` | Enable tool-result pruning |
 | `keep_last_n_turns` | `3` | Number of recent turns whose tool results are never pruned |
-| `soft_trim_threshold` | `4000` | Character threshold above which old tool results are soft-trimmed |
+| `soft_trim_threshold` | `4000` | When `drop_consumed_tool_bodies` is off, old results longer than this are soft-trimmed |
 | `soft_trim_head` | `1500` | Characters kept from the start of a soft-trimmed result |
 | `soft_trim_tail` | `1500` | Characters kept from the end of a soft-trimmed result |
 | `hard_clear_age_turns` | `10` | Turn age after which tool results are replaced with a placeholder |
-| `prune_before_compact` | `false` | When auto-compact would fire, prune bulky tool results first (`true`/`false` or `1`/`0`) |
+| `prune_before_compact` | `false` | When auto-compact would fire, prune tool result bodies first (`true`/`false` or `1`/`0`) |
 | `prune_threshold` | `10` | Skip compact if remaining tokens until the compact line are at least this percent of that line |
+| `drop_consumed_tool_bodies` | `false` | Eligible tool bodies → placeholder; calls and reasoning stay. Off = stock 4000 / head+tail excerpt (`true`/`false` or `1`/`0`) |
 
 ---
 
