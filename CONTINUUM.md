@@ -4,6 +4,8 @@ Unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/
 
 When auto-compaction would fire, Continuum can prune tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
 
+The primary and subagent system prompts are Continuum-local (`templates/prompt.md`, `templates/subagent_prompt.md`). Workspace memory is always `.index.md` and `.memory/` in the **session working directory**; subagents may only write `.memory/subagents/`. After editing templates, run `python3 crates/codegen/xai-grok-agent/scripts/encrypt_templates.py` from that crate (cwd = `xai-grok-agent`).
+
 ## Policy
 
 Config lives under `[compaction.pruning]` (same table as stock aging prune):
