@@ -47,6 +47,8 @@ prune_before_compact = true
 prune_threshold = 10
 ```
 
+Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging prune (`keep_last_n_turns`, the 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs. Compact-time prune is the extra pass at the compact line: it hard-clears bulky non-last tool results **in retained history**, including the live mega-turn that aging will not touch. After a skip, those clears persist, so a later sample cannot restore the blobs just because usage reseeds below 50% and aging turns off. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
+
 ## Remotes
 
 - `upstream`: `xai-org/grok-build`

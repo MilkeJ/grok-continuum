@@ -129,6 +129,23 @@ fn memory_config_default_disabled() {
     });
 }
 #[test]
+fn compaction_pruning_resolves_when_memory_is_disabled() {
+    without_grok_memory(|| {
+        let toml_str = r#"
+[compaction.pruning]
+prune_before_compact = true
+prune_threshold = 10
+"#;
+        let config: toml::Value = toml::from_str(toml_str).unwrap();
+        let mem = MemoryConfig::resolve(false, false, &config, None);
+        assert!(!mem.enabled);
+        assert!(mem.pruning.enabled);
+        assert!(mem.pruning.prune_before_compact);
+        assert_eq!(mem.pruning.prune_threshold, 10);
+        assert_eq!(mem.pruning.keep_last_n_turns, 3);
+    });
+}
+#[test]
 fn memory_config_legacy_wrapper_matches_tri_state_override() {
     without_grok_memory(|| {
         let config = toml::Value::Table(toml::map::Map::new());
