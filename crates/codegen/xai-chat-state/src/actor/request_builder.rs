@@ -168,6 +168,62 @@ pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: 
     }
 }
 
+/// Compact-time prune: reclaim bulky tool results **inside the live turn**,
+/// except the last tool result (it may not have been reasoned yet; dropping
+/// it makes the model re-fetch and loop).
+///
+/// `keep_last_n_turns` does not apply here — that fence is what makes a
+/// mega-turn overflow. Large non-last results are hard-cleared to the same
+/// placeholder as age-based prune so the summarizer (if compact still runs)
+/// sees a smaller prefix.
+///
+/// Returns how many tool results were rewritten.
+pub(crate) fn prune_conversation_before_compact(
+    conversation: &mut [ConversationItem],
+    config: &PruningConfig,
+) -> usize {
+    if !config.enabled {
+        return 0;
+    }
+
+    let last_tool_idx = conversation
+        .iter()
+        .rposition(|item| matches!(item, ConversationItem::ToolResult(_)));
+
+    let mut pruned = 0usize;
+    for i in 0..conversation.len() {
+        if Some(i) == last_tool_idx {
+            continue;
+        }
+        let ConversationItem::ToolResult(tool_result) = &mut conversation[i] else {
+            continue;
+        };
+        if tool_result.content.as_ref() == HARD_CLEAR_PLACEHOLDER {
+            continue;
+        }
+        let content_len = tool_result.content.chars().count();
+        if content_len > config.soft_trim_threshold {
+            tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+            pruned += 1;
+        }
+    }
+    pruned
+}
+
+/// Estimated tokens of the last `ToolResult`, or 0 if none exists.
+pub(crate) fn last_tool_result_tokens(conversation: &[ConversationItem]) -> u64 {
+    conversation
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            ConversationItem::ToolResult(tr) => {
+                Some(xai_token_estimation::estimate_tokens(&tr.content))
+            }
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
 // ============================================================================
 // Memory reminder injection
 // ============================================================================
@@ -289,5 +345,49 @@ mod tests {
         inject_memory_reminder(&mut items, "Remember: user likes rust");
         assert_eq!(items.len(), 2);
         assert!(matches!(items.first(), Some(ConversationItem::System(_))));
+    }
+
+    #[test]
+    fn before_compact_keeps_last_tool_and_clears_prior_large_results() {
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            ConversationItem::assistant("calling"),
+            ConversationItem::tool_result("c1", "x".repeat(10_000)),
+            ConversationItem::assistant("calling again"),
+            ConversationItem::tool_result("c2", "y".repeat(10_000)),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 3,
+            ..Default::default()
+        };
+        // Aging prune would skip both (same current turn). Compact-time prune
+        // must still reclaim the first blob.
+        prune_conversation(&mut conv, &config);
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.len(), 10_000, "aging prune protects this turn");
+        }
+
+        let n = prune_conversation_before_compact(&mut conv, &config);
+        assert_eq!(n, 1);
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[4] {
+            assert_eq!(tr.content.len(), 10_000, "last tool result is kept");
+        }
+        assert!(last_tool_result_tokens(&conv) > 0);
+    }
+
+    #[test]
+    fn before_compact_is_noop_when_pruning_disabled() {
+        let mut conv = vec![ConversationItem::tool_result("c1", "x".repeat(10_000))];
+        let config = PruningConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert_eq!(prune_conversation_before_compact(&mut conv, &config), 0);
+        if let ConversationItem::ToolResult(tr) = &conv[0] {
+            assert_eq!(tr.content.len(), 10_000);
+        }
     }
 }

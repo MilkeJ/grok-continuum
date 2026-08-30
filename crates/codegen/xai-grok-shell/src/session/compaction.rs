@@ -2233,12 +2233,60 @@ impl SessionActor {
             error = tracing::field::Empty,
         )
     )]
+    /// Continuum: prune bulky tool results at the compact line, then skip the
+    /// summarizer when remaining headroom is at least `prune_threshold`% of
+    /// that line. The last tool result is never dropped (refetch loop).
+    /// Returns `true` when compact should be skipped.
+    async fn maybe_skip_compact_after_prune(
+        &self,
+        trigger_info: &AutoCompactTriggerInfo,
+    ) -> bool {
+        let outcome = self.chat_state_handle.apply_pre_compact_prune().await;
+        if !outcome.applied {
+            return false;
+        }
+        let compact_at = xai_token_estimation::compact_line_tokens(
+            trigger_info.context_window,
+            self.compaction.threshold_percent.get(),
+        );
+        // Last tool was kept. If it is larger than remaining room to the
+        // compact line, dropping it would only invite a refetch loop — we
+        // already kept it, so a skip decision uses tokens_after as-is.
+        let last_exceeds_gap = outcome.last_tool_tokens
+            > compact_at.saturating_sub(outcome.tokens_after);
+        let still_over_window = outcome.tokens_after > trigger_info.context_window;
+        let enough_headroom = xai_token_estimation::skip_compact_after_prune(
+            outcome.tokens_after,
+            compact_at,
+            outcome.prune_threshold,
+        );
+        tracing::info!(
+            tokens_before = outcome.tokens_before,
+            tokens_after = outcome.tokens_after,
+            last_tool_tokens = outcome.last_tool_tokens,
+            compact_at,
+            prune_threshold = outcome.prune_threshold,
+            pruned_count = outcome.pruned_count,
+            last_exceeds_gap,
+            still_over_window,
+            enough_headroom,
+            "pre-compact prune evaluated"
+        );
+        if still_over_window {
+            return false;
+        }
+        enough_headroom
+    }
+
     pub(crate) async fn run_compact_only(
         self: &Arc<Self>,
         trigger_info: AutoCompactTriggerInfo,
         lossy_input: bool,
     ) -> Result<(), acp::Error> {
         use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
+        if self.maybe_skip_compact_after_prune(&trigger_info).await {
+            return Ok(());
+        }
         let (_cancel, _cancel_scope) = self.compaction.cancel.enter();
         let _compaction_phase = self.turn_phases.begin_compaction();
         self.record_compaction_variant();

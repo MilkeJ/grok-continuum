@@ -528,13 +528,10 @@ pub(crate) async fn spawn_session_actor(
     drop(web_search_config_span);
     let embed_base_url = sampling_config.base_url.clone();
     let embed_api_key = sampling_config.api_key.clone();
-    let session_pruning_config: crate::config::PruningConfig = memory_config.as_ref().map_or_else(
-        || crate::config::PruningConfig {
-            enabled: false,
-            ..Default::default()
-        },
-        |mc| mc.pruning.clone(),
-    );
+    let session_pruning_config: crate::config::PruningConfig = memory_config
+        .as_ref()
+        .map(|mc| mc.pruning.clone())
+        .unwrap_or_default();
     let context_window_override = std::env::var("GROK_DEBUG_CONTEXT_WINDOW")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -583,6 +580,8 @@ pub(crate) async fn spawn_session_actor(
         soft_trim_head: session_pruning_config.soft_trim_head,
         soft_trim_tail: session_pruning_config.soft_trim_tail,
         hard_clear_age_turns: session_pruning_config.hard_clear_age_turns,
+        prune_before_compact: session_pruning_config.prune_before_compact,
+        prune_threshold: session_pruning_config.prune_threshold,
     };
     let (chat_state_event_tx, chat_state_event_rx) = mpsc::unbounded_channel();
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn_with_pruning(
