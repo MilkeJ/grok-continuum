@@ -1751,6 +1751,8 @@ impl Config {
         self.prompt_suggest_model_pin = models.prompt_suggestion;
         self.memory_enabled_override = ctx.memory_enabled_override;
         let mem = self.resolve_memory(ctx.memory_enabled_override, ctx.remote_settings);
+        // Always keep the resolved config so `[compaction.pruning]` applies even
+        // when memory itself is off. Callers that need memory check `mc.enabled`.
         self.memory_config = Some(mem);
         self.disable_web_search = self.disable_web_search || ctx.disable_web_search;
         self.todo_gate = ctx.todo_gate;
