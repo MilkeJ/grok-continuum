@@ -293,6 +293,11 @@ pub enum ChatStateCommand {
         reply: oneshot::Sender<Option<AutoCompactTrigger>>,
     },
 
+    /// Compact-time tool-result prune (Continuum). Mutates retained history.
+    ApplyPreCompactPrune {
+        reply: oneshot::Sender<crate::types::PreCompactPruneOutcome>,
+    },
+
     /// Get credential secrets.
     GetCredentials { reply: oneshot::Sender<Credentials> },
 
