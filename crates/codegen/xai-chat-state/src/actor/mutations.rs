@@ -403,6 +403,65 @@ impl ChatStateActor {
         cleared
     }
 
+    /// Compact-time prune of live history. Reclaims bulky non-last tool
+    /// results, reseeds token totals, and reports whether the caller can skip
+    /// the summarizer pass.
+    pub(super) fn apply_pre_compact_prune(&mut self) -> crate::types::PreCompactPruneOutcome {
+        use super::request_builder::{
+            last_tool_result_tokens, prune_conversation_before_compact,
+        };
+
+        let tokens_before = self
+            .state
+            .total_tokens
+            .saturating_add(self.state.estimated_tokens_since_model);
+        if !self.pruning_config.enabled || !self.pruning_config.prune_before_compact {
+            return crate::types::PreCompactPruneOutcome {
+                applied: false,
+                tokens_before,
+                tokens_after: tokens_before,
+                last_tool_tokens: last_tool_result_tokens(&self.state.conversation),
+                pruned_count: 0,
+                prune_threshold: self.pruning_config.prune_threshold,
+            };
+        }
+
+        let last_tool_tokens = last_tool_result_tokens(&self.state.conversation);
+        let pruning_config = self.pruning_config.clone();
+        let (pruned_count, _) =
+            self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
+                prune_conversation_before_compact(conversation, &pruning_config)
+            });
+
+        let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
+        self.state.estimated_tokens_since_model = 0;
+        self.state.estimate_at_last_response = base_estimate;
+        self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        let tokens_after = self
+            .state
+            .total_tokens
+            .saturating_add(self.state.estimated_tokens_since_model);
+
+        if pruned_count > 0 {
+            tracing::info!(
+                pruned_count,
+                tokens_before,
+                tokens_after,
+                last_tool_tokens,
+                "ChatState: pre-compact tool-result prune"
+            );
+        }
+
+        crate::types::PreCompactPruneOutcome {
+            applied: true,
+            tokens_before,
+            tokens_after,
+            last_tool_tokens,
+            pruned_count,
+            prune_threshold: self.pruning_config.prune_threshold,
+        }
+    }
+
     /// Approximate byte footprint of all string content in the conversation.
     /// Used for before/after measurement logging when pruning runs.
     fn conversation_content_bytes(&self) -> usize {

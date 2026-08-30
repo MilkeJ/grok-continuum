@@ -656,6 +656,22 @@ impl ChatStateHandle {
         .flatten()
     }
 
+    /// Compact-time tool-result prune. No-op when the feature is off.
+    pub async fn apply_pre_compact_prune(&self) -> crate::types::PreCompactPruneOutcome {
+        self.query("ApplyPreCompactPrune", |reply| {
+            ChatStateCommand::ApplyPreCompactPrune { reply }
+        })
+        .await
+        .unwrap_or(crate::types::PreCompactPruneOutcome {
+            applied: false,
+            tokens_before: 0,
+            tokens_after: 0,
+            last_tool_tokens: 0,
+            pruned_count: 0,
+            prune_threshold: 10,
+        })
+    }
+
     // ═══ Narrow targeted queries ═══
 
     /// Get the number of items in the conversation.

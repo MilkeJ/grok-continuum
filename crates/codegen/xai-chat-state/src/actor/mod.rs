@@ -409,6 +409,9 @@ impl ChatStateActor {
             } => {
                 let _ = reply.send(self.check_auto_compact_needed(threshold_percent));
             }
+            ChatStateCommand::ApplyPreCompactPrune { reply } => {
+                let _ = reply.send(self.apply_pre_compact_prune());
+            }
             ChatStateCommand::GetCredentials { reply } => {
                 let _ = reply.send(self.state.credentials.clone());
             }

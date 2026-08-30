@@ -215,6 +215,10 @@ pub struct PruningSettings {
     pub soft_trim_head: Option<usize>,
     pub soft_trim_tail: Option<usize>,
     pub hard_clear_age_turns: Option<usize>,
+    /// `true`/`false` or `1`/`0`. Default off.
+    #[serde(default, deserialize_with = "deserialize_opt_boolish")]
+    pub prune_before_compact: Option<bool>,
+    pub prune_threshold: Option<u8>,
 }
 
 /// Index and chunking configuration (`[memory.index]`).
@@ -364,6 +368,58 @@ where
 {
     let v: Option<f64> = Option::deserialize(deserializer)?;
     Ok(v.map(|x| x.clamp(0.0, 1.0)))
+}
+
+/// Accept TOML `true`/`false` or `1`/`0` for `prune_before_compact`.
+fn deserialize_opt_boolish<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{self, Visitor};
+
+    struct BoolishVisitor;
+
+    impl<'de> Visitor<'de> for BoolishVisitor {
+        type Value = Option<bool>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a bool or 0/1")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            match v {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                other => Err(E::custom(format!(
+                    "prune_before_compact must be 0 or 1, got {other}"
+                ))),
+            }
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            match v {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                other => Err(E::custom(format!(
+                    "prune_before_compact must be 0 or 1, got {other}"
+                ))),
+            }
+        }
+    }
+
+    deserializer.deserialize_any(BoolishVisitor)
 }
 
 /// Default value for the legacy `recency_decay` field.
@@ -554,6 +610,11 @@ pub struct PruningConfig {
     pub soft_trim_tail: usize,
     /// Turn age after which tool results are hard-cleared (replaced with placeholder).
     pub hard_clear_age_turns: usize,
+    /// When auto-compact would fire, prune tool results first.
+    pub prune_before_compact: bool,
+    /// Skip compact when remaining tokens until the compact line are at least
+    /// this percent of that line.
+    pub prune_threshold: u8,
 }
 
 impl Default for PruningConfig {
@@ -565,6 +626,8 @@ impl Default for PruningConfig {
             soft_trim_head: 1500,
             soft_trim_tail: 1500,
             hard_clear_age_turns: 10,
+            prune_before_compact: false,
+            prune_threshold: 10,
         }
     }
 }
@@ -987,6 +1050,13 @@ impl MemoryConfig {
                 hard_clear_age_turns: pruning
                     .hard_clear_age_turns
                     .unwrap_or(defaults.pruning.hard_clear_age_turns),
+                prune_before_compact: pruning
+                    .prune_before_compact
+                    .unwrap_or(defaults.pruning.prune_before_compact),
+                prune_threshold: pruning
+                    .prune_threshold
+                    .map(|pct| pct.min(100))
+                    .unwrap_or(defaults.pruning.prune_threshold),
             },
             root_dir_override: None,
             flat_memory_root: false,
@@ -1472,5 +1542,26 @@ mod tests {
         s.temporal_decay.enabled = false;
         // recency_decay is left at the default, so no decay
         assert_eq!(s.effective_half_life_days(), None);
+    }
+
+    #[test]
+    fn prune_before_compact_accepts_one_zero_and_bool() {
+        let one: PruningSettings = toml::from_str("prune_before_compact = 1\n").unwrap();
+        assert_eq!(one.prune_before_compact, Some(true));
+        let zero: PruningSettings = toml::from_str("prune_before_compact = 0\n").unwrap();
+        assert_eq!(zero.prune_before_compact, Some(false));
+        let flag: PruningSettings = toml::from_str("prune_before_compact = true\n").unwrap();
+        assert_eq!(flag.prune_before_compact, Some(true));
+        let empty: PruningSettings = toml::from_str("").unwrap();
+        assert_eq!(empty.prune_before_compact, None);
+        let resolved = MemoryConfig::resolve(
+            false,
+            false,
+            &toml::from_str("[compaction.pruning]\nprune_before_compact = 1\nprune_threshold = 10\n")
+                .unwrap(),
+            None,
+        );
+        assert!(resolved.pruning.prune_before_compact);
+        assert_eq!(resolved.pruning.prune_threshold, 10);
     }
 }
