@@ -30,26 +30,24 @@ Loop protection is the kept last tool result, not an iteration counter. If that 
 
 ## Build and run
 
-Do **not** overwrite the live `~/.grok/bin/grok` used by other sessions.
+Install a separate `grokc` binary. Do not overwrite the stock `grok` CLI.
 
 ```bash
-cd ~/Projects/Grok/Continuum
 export CARGO_TARGET_DIR="$PWD/target/continuum"
 cargo build -p xai-grok-pager-bin --release
-"$CARGO_TARGET_DIR/release/xai-grok-pager" --version
+install -m 755 "$CARGO_TARGET_DIR/release/xai-grok-pager" "$HOME/.local/bin/grokc"
+grokc --version
 ```
 
-Enable the policy in `~/.grok/config.toml` (or a dedicated `GROK_HOME` for tester runs).
+Enable the policy in Grok config (`~/.grok/config.toml`, or a dedicated `GROK_HOME` for isolated tester runs):
 
-## GitHub fork
-
-This clone tracks `upstream` = `xai-org/grok-build`. `origin` should be `https://github.com/MilkeJ/grok-continuum.git`.
-
-Creating the GitHub repo requires auth on this machine:
-
-```bash
-gh auth login
-gh repo fork xai-org/grok-build --fork-name grok-continuum --org "" --clone=false
-# or: gh repo create MilkeJ/grok-continuum --source=. --public --remote=origin
-git push -u origin HEAD
+```toml
+[compaction.pruning]
+prune_before_compact = true
+prune_threshold = 10
 ```
+
+## Remotes
+
+- `upstream`: `xai-org/grok-build`
+- `origin`: `MilkeJ/grok-continuum`
