@@ -63,9 +63,43 @@ impl TestHarness {
         mock: MockChatPersistence,
         persistence_rx: MockPersistenceReceiver,
     ) -> Self {
+        Self::with_persistence_and_pruning(
+            items,
+            config,
+            crate::types::PruningConfig::default(),
+            mock,
+            persistence_rx,
+        )
+    }
+
+    fn with_pruning(window: u64, pruning: crate::types::PruningConfig) -> Self {
+        let (mock, persistence_rx) = MockChatPersistence::new();
+        Self::with_persistence_and_pruning(
+            vec![],
+            test_config_with_window(window),
+            pruning,
+            mock,
+            persistence_rx,
+        )
+    }
+
+    fn with_persistence_and_pruning(
+        items: Vec<ConversationItem>,
+        config: SamplingConfig,
+        pruning: crate::types::PruningConfig,
+        mock: MockChatPersistence,
+        persistence_rx: MockPersistenceReceiver,
+    ) -> Self {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let token = tokio_util::sync::CancellationToken::new();
-        let handle = ChatStateActor::spawn(items, config, Box::new(mock), event_tx, token.clone());
+        let handle = ChatStateActor::spawn_with_pruning(
+            items,
+            config,
+            pruning,
+            Box::new(mock),
+            event_tx,
+            token.clone(),
+        );
         Self {
             handle,
             event_rx,
@@ -4499,6 +4533,51 @@ async fn apply_pre_compact_prune_clears_non_last_keeps_last() {
 }
 
 #[tokio::test]
+async fn apply_pre_compact_prune_clears_small_non_last() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: true,
+        keep_last_n_turns: 3,
+        drop_consumed_tool_bodies: true,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+
+    handle.push_user_message(ConversationItem::user("mega"));
+    handle.increment_prompt_index();
+    handle.push_tool_result(ConversationItem::tool_result("c1", "s".repeat(200)));
+    handle.push_tool_result(ConversationItem::tool_result("c2", "y".repeat(8_000)));
+    let _ = handle.get_conversation_len().await;
+
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(outcome.applied);
+    assert_eq!(outcome.pruned_count, 1);
+    let conv = handle.get_conversation().await;
+    let tools: Vec<_> = conv
+        .iter()
+        .filter_map(|i| match i {
+            ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools[0], "[Tool result omitted — too old]");
+    assert_eq!(tools[1].len(), 8_000);
+}
+
+#[tokio::test]
 async fn apply_pre_compact_prune_is_noop_when_flag_off() {
     use crate::actor::ChatStateActor;
     use crate::persistence::MockChatPersistence;
@@ -5365,6 +5444,125 @@ async fn build_request_budgets_tool_images_on_request_copy_only() {
     };
     assert_eq!(canonical_result.images.len(), 1);
     assert_eq!(canonical_result.content.as_ref(), "tool text");
+}
+
+#[tokio::test]
+async fn drop_consumed_bodies_persists_and_does_not_restore_on_next_request() {
+    use crate::types::PruningConfig;
+
+    let h = TestHarness::with_pruning(
+        10_000,
+        PruningConfig {
+            keep_last_n_turns: 1,
+            hard_clear_age_turns: 10,
+            drop_consumed_tool_bodies: true,
+            ..Default::default()
+        },
+    );
+    let small = "s".repeat(200);
+    h.handle.push_user_message(ConversationItem::user("old"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("old", small.clone()));
+    h.handle.push_user_message(ConversationItem::user("mid"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("mid", "m".repeat(200)));
+    h.handle.push_user_message(ConversationItem::user("now"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("now", "n".repeat(200)));
+    h.handle.record_token_usage(6_000); // > 50% of 10k
+
+    let req1 = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r1".into())
+        .await
+        .unwrap();
+    let canonical = h.handle.get_conversation().await;
+    let retained_old = match &canonical[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected tool result, got {other:?}"),
+    };
+    assert_eq!(
+        retained_old,
+        "[Tool result omitted — too old]",
+        "drop_consumed_tool_bodies must persist into retained history"
+    );
+    let req_old = match &req1.items[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected request tool result, got {other:?}"),
+    };
+    assert_eq!(req_old, "[Tool result omitted — too old]");
+
+    // Simulate the API reporting the pruned prompt size (below 50%).
+    h.handle.record_token_usage(1_000);
+    let req2 = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r2".into())
+        .await
+        .unwrap();
+    let still = h.handle.get_conversation().await;
+    let still_old = match &still[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected tool result, got {other:?}"),
+    };
+    assert_eq!(
+        still_old,
+        "[Tool result omitted — too old]",
+        "reseeding below 50% must not restore consumed bodies"
+    );
+    let req2_old = match &req2.items[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected request tool result, got {other:?}"),
+    };
+    assert_eq!(req2_old, "[Tool result omitted — too old]");
+}
+
+#[tokio::test]
+async fn stock_aging_stays_clone_only() {
+    use crate::types::PruningConfig;
+
+    let h = TestHarness::with_pruning(
+        10_000,
+        PruningConfig {
+            keep_last_n_turns: 1,
+            hard_clear_age_turns: 10,
+            drop_consumed_tool_bodies: false,
+            ..Default::default()
+        },
+    );
+    h.handle.push_user_message(ConversationItem::user("old"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("old", "x".repeat(10_000)));
+    h.handle.push_user_message(ConversationItem::user("mid"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("mid", "m".repeat(200)));
+    h.handle.push_user_message(ConversationItem::user("now"));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("now", "n".repeat(200)));
+    h.handle.record_token_usage(6_000);
+
+    let req = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r".into())
+        .await
+        .unwrap();
+    let req_old = match &req.items[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected request tool result, got {other:?}"),
+    };
+    assert!(
+        req_old.contains("[…trimmed…]") || req_old == "[Tool result omitted — too old]",
+        "stock request copy still excerpts old bulky bodies"
+    );
+    let canonical = h.handle.get_conversation().await;
+    let retained_old = match &canonical[1] {
+        ConversationItem::ToolResult(tr) => tr.content.as_ref(),
+        other => panic!("expected tool result, got {other:?}"),
+    };
+    assert_eq!(
+        retained_old.len(),
+        10_000,
+        "stock aging must not persist into retained history"
+    );
 }
 
 /// Prefix stability after tool result pruning above 50% utilization.
