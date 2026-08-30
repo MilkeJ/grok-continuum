@@ -398,4 +398,62 @@ mod tests {
             assert_eq!(tr.content.len(), 10_000);
         }
     }
+
+    #[test]
+    fn aging_prune_does_not_restore_compact_pruned_placeholders() {
+        let mut conv = vec![
+            ConversationItem::user("t0"),
+            ConversationItem::tool_result("old", "x".repeat(10_000)),
+            ConversationItem::user("t1"),
+            ConversationItem::tool_result("mid", "y".repeat(8_000)),
+            ConversationItem::user("t2"),
+            ConversationItem::tool_result("keep", "z".repeat(6_000)),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 3,
+            prune_before_compact: true,
+            ..Default::default()
+        };
+        assert_eq!(prune_conversation_before_compact(&mut conv, &config), 2);
+        prune_conversation(&mut conv, &config);
+        let tools: Vec<_> = conv
+            .iter()
+            .filter_map(|item| match item {
+                ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools[0], HARD_CLEAR_PLACEHOLDER);
+        assert_eq!(tools[1], HARD_CLEAR_PLACEHOLDER);
+        assert_eq!(tools[2].len(), 6_000);
+    }
+
+    #[test]
+    fn aging_keeps_small_old_results_compact_clears_only_bulky() {
+        let small = "tiny result";
+        let mut conv = vec![
+            ConversationItem::user("old"),
+            ConversationItem::tool_result("small", small),
+            ConversationItem::tool_result("big", "x".repeat(10_000)),
+            ConversationItem::user("now"),
+            ConversationItem::tool_result("last", "y".repeat(5_000)),
+        ];
+        let config = PruningConfig {
+            keep_last_n_turns: 1,
+            hard_clear_age_turns: 10,
+            ..Default::default()
+        };
+        let n = prune_conversation_before_compact(&mut conv, &config);
+        assert_eq!(n, 1, "only the bulky non-last result is compact-cleared");
+        prune_conversation(&mut conv, &config);
+        if let ConversationItem::ToolResult(tr) = &conv[1] {
+            assert_eq!(tr.content.as_ref(), small, "small old tools survive both prunes");
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[4] {
+            assert_eq!(tr.content.len(), 5_000);
+        }
+    }
 }
