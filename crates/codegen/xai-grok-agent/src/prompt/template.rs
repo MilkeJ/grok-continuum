@@ -432,6 +432,10 @@ mod tests {
             "product memory tool names must not appear in the primary prompt"
         );
         assert!(!prompt.contains("memory_get"));
+        assert!(
+            !prompt.contains("Pause before continuing"),
+            "pause-before-broadening was dropped from Continuum work_policy"
+        );
     }
 
     #[test]
