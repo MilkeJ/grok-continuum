@@ -25,6 +25,25 @@ async fn create_test_actor(
     gateway_tx: mpsc::UnboundedSender<xai_acp_lib::AcpClientMessage>,
     persistence_tx: mpsc::UnboundedSender<PersistenceMsg>,
 ) -> SessionActor {
+    create_test_actor_with_pruning(
+        total_tokens,
+        context_window,
+        threshold_percent,
+        gateway_tx,
+        persistence_tx,
+        xai_chat_state::PruningConfig::default(),
+    )
+    .await
+}
+
+async fn create_test_actor_with_pruning(
+    total_tokens: u64,
+    context_window: u64,
+    threshold_percent: u8,
+    gateway_tx: mpsc::UnboundedSender<xai_acp_lib::AcpClientMessage>,
+    persistence_tx: mpsc::UnboundedSender<PersistenceMsg>,
+    pruning: xai_chat_state::PruningConfig,
+) -> SessionActor {
     let cwd = AbsPathBuf::new(std::path::PathBuf::from("/tmp")).unwrap();
     let fs = Arc::new(MockFs::new(cwd.to_path_buf()));
     let terminal = Arc::new(DummyTerminal {});
@@ -53,7 +72,7 @@ async fn create_test_actor(
     let (chat_event_tx, _chat_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, _event_rx) =
         tokio::sync::mpsc::unbounded_channel::<crate::session::replay_events::SessionEvent>();
-    let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
+    let chat_state_handle = xai_chat_state::ChatStateActor::spawn_with_pruning(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
             base_url: "http://localhost".to_string(),
@@ -74,6 +93,7 @@ async fn create_test_actor(
             reasoning_effort: None,
             stream_tool_calls: None,
         },
+        pruning,
         Box::new(xai_chat_state::NullChatPersistence),
         chat_event_tx,
         tokio_util::sync::CancellationToken::new(),
@@ -1882,6 +1902,227 @@ async fn get_transcript_path_returns_some_when_file_exists() {
             assert!(actor.transcript_hint().is_none());
             let _ = std::fs::remove_file(&updates_path);
             let _ = std::fs::remove_dir_all(&session_dir);
+        })
+        .await;
+}
+
+const PRE_COMPACT_BLOB_MARKER: &str = "PRUNE_MARKER_BLOB_9f3a";
+
+fn prune_before_compact_config() -> xai_chat_state::PruningConfig {
+    xai_chat_state::PruningConfig {
+        prune_before_compact: true,
+        drop_consumed_tool_bodies: true,
+        ..Default::default()
+    }
+}
+
+fn mega_turn_with_consumed_blob() -> Vec<ConversationItem> {
+    vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("mega"),
+        ConversationItem::ToolResult(xai_grok_sampling_types::ToolResultItem {
+            tool_call_id: "call_old".to_string(),
+            content: std::sync::Arc::<str>::from(PRE_COMPACT_BLOB_MARKER.repeat(300)),
+            images: Vec::new(),
+        }),
+        ConversationItem::ToolResult(xai_grok_sampling_types::ToolResultItem {
+            tool_call_id: "call_last".to_string(),
+            content: std::sync::Arc::<str>::from("LAST_TOOL_KEEP"),
+            images: Vec::new(),
+        }),
+    ]
+}
+
+fn tool_bodies(conv: &[ConversationItem]) -> Vec<&str> {
+    conv.iter()
+        .filter_map(|item| match item {
+            ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Non-mandatory compact after prune still skips the summarizer when headroom
+/// is enough (the original Continuum skip path).
+#[tokio::test(flavor = "current_thread")]
+async fn pre_compact_prune_skips_summarizer_when_headroom_enough() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = Arc::new(
+                create_test_actor_with_pruning(
+                    180_000,
+                    200_000,
+                    85,
+                    gateway_tx,
+                    persistence_tx,
+                    prune_before_compact_config(),
+                )
+                .await,
+            );
+            actor
+                .chat_state_handle
+                .replace_conversation(mega_turn_with_consumed_blob());
+            actor
+                .run_compact_only(
+                    AutoCompactTriggerInfo {
+                        tokens_used: 180_000,
+                        context_window: 200_000,
+                        percentage: 90,
+                        mandatory: false,
+                    },
+                    false,
+                )
+                .await
+                .expect("headroom after prune must skip compact");
+            let conv = actor.chat_state_handle.get_conversation().await;
+            let tools = tool_bodies(&conv);
+            assert_eq!(tools[0], "[Tool result omitted — too old]");
+            assert_eq!(tools[1], "LAST_TOOL_KEEP");
+            assert!(
+                actor
+                    .compaction
+                    .skip_confirm_pending
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "a skip must arm skip-confirm for the next check"
+            );
+        })
+        .await;
+}
+
+/// Force/overflow compact must still prune first: skip cannot veto, but the
+/// summarizer must not see the mega-turn blob. skip_confirm_pending is consumed
+/// so a later auto-compact is not forced by a leaked flag.
+#[tokio::test(flavor = "current_thread")]
+async fn mandatory_compact_prunes_blobs_then_still_summarizes() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = Arc::new(
+                create_test_actor_with_pruning(
+                    180_000,
+                    200_000,
+                    85,
+                    gateway_tx,
+                    persistence_tx,
+                    prune_before_compact_config(),
+                )
+                .await,
+            );
+            let (base_url, requests) = spawn_capturing_status_body_server(
+                413,
+                r#"{"error":{"type":"request_error","message":"Request failed."}}"#,
+            )
+            .await;
+            let mut cfg = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            cfg.base_url = base_url;
+            actor.chat_state_handle.update_sampling_config(cfg);
+            actor
+                .chat_state_handle
+                .replace_conversation(mega_turn_with_consumed_blob());
+            actor
+                .compaction
+                .skip_confirm_pending
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            actor
+                .run_compact_only(
+                    AutoCompactTriggerInfo {
+                        tokens_used: 180_000,
+                        context_window: 200_000,
+                        percentage: 90,
+                        mandatory: true,
+                    },
+                    false,
+                )
+                .await
+                .expect_err("413 mock must fail after prune+summarize");
+            assert!(
+                !actor
+                    .compaction
+                    .skip_confirm_pending
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "mandatory compact must consume skip-confirm"
+            );
+            let conv = actor.chat_state_handle.get_conversation().await;
+            let tools = tool_bodies(&conv);
+            assert_eq!(tools[0], "[Tool result omitted — too old]");
+            assert_eq!(tools[1], "LAST_TOOL_KEEP");
+            let bodies = requests.lock().unwrap().clone();
+            assert!(
+                !bodies.is_empty(),
+                "mandatory compact must still call the summarizer"
+            );
+            assert!(
+                !bodies[0].contains(PRE_COMPACT_BLOB_MARKER),
+                "summarizer must not receive the consumed tool blob"
+            );
+            assert!(
+                bodies[0].contains("LAST_TOOL_KEEP"),
+                "last tool result is kept for the summarizer"
+            );
+        })
+        .await;
+}
+
+/// Family-switch (lossy_input) is the other skip-veto path; prune still runs.
+#[tokio::test(flavor = "current_thread")]
+async fn lossy_family_switch_compact_prunes_blobs_then_still_summarizes() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = Arc::new(
+                create_test_actor_with_pruning(
+                    180_000,
+                    200_000,
+                    85,
+                    gateway_tx,
+                    persistence_tx,
+                    prune_before_compact_config(),
+                )
+                .await,
+            );
+            let (base_url, requests) = spawn_capturing_status_body_server(
+                413,
+                r#"{"error":{"type":"request_error","message":"Request failed."}}"#,
+            )
+            .await;
+            let mut cfg = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            cfg.base_url = base_url;
+            actor.chat_state_handle.update_sampling_config(cfg);
+            actor
+                .chat_state_handle
+                .replace_conversation(mega_turn_with_consumed_blob());
+            actor
+                .run_compact_only(
+                    AutoCompactTriggerInfo {
+                        tokens_used: 180_000,
+                        context_window: 200_000,
+                        percentage: 90,
+                        mandatory: true,
+                    },
+                    true,
+                )
+                .await
+                .expect_err("413 mock must fail after prune+lossy summarize");
+            let conv = actor.chat_state_handle.get_conversation().await;
+            let tools = tool_bodies(&conv);
+            assert_eq!(tools[0], "[Tool result omitted — too old]");
+            assert_eq!(tools[1], "LAST_TOOL_KEEP");
+            let bodies = requests.lock().unwrap().clone();
+            assert!(
+                !bodies.is_empty(),
+                "family-switch compact must still call the summarizer"
+            );
+            assert!(
+                !bodies.iter().any(|b| b.contains(PRE_COMPACT_BLOB_MARKER)),
+                "lossy summarizer must not receive the consumed tool blob"
+            );
         })
         .await;
 }
