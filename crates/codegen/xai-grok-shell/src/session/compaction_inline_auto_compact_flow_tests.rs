@@ -1016,6 +1016,7 @@ async fn e2e_auto_compact_413_steps_ladder_then_sticky_size_suppress() {
                         tokens_used: 180_000,
                         context_window: 200_000,
                         percentage: 90,
+                        mandatory: false,
                     },
                     false,
                 )
