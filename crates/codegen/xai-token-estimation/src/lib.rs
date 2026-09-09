@@ -97,17 +97,38 @@ pub fn compact_line_tokens(context_window: u64, threshold_percent: u8) -> u64 {
 /// when `used <= 360_000` (at least 40k remaining). A 370k post-prune total
 /// still compact; 200k continues the turn.
 #[inline]
-pub fn skip_compact_after_prune(
-    used: u64,
-    compact_at: u64,
-    prune_threshold_percent: u8,
-) -> bool {
+pub fn skip_compact_after_prune(used: u64, compact_at: u64, prune_threshold_percent: u8) -> bool {
     if compact_at == 0 {
         return false;
     }
     let remaining = compact_at.saturating_sub(used);
     let need = compact_at.saturating_mul(u64::from(prune_threshold_percent)) / 100;
     remaining >= need
+}
+
+/// Whether Continuum should skip the summarizer after compact-time prune.
+///
+/// The caller must still **run** prune before this decision. Mandatory compact
+/// (force, API overflow), lossy/family-switch, skip-confirm, a disabled prune,
+/// or a post-prune total still over the full window always compact. Headroom
+/// is [`skip_compact_after_prune`].
+#[inline]
+pub fn skip_summarizer_after_prune(
+    must_compact: bool,
+    skip_confirm: bool,
+    prune_applied: bool,
+    tokens_after: u64,
+    compact_at: u64,
+    prune_threshold_percent: u8,
+    context_window: u64,
+) -> bool {
+    if must_compact || skip_confirm || !prune_applied {
+        return false;
+    }
+    if tokens_after > context_window {
+        return false;
+    }
+    skip_compact_after_prune(tokens_after, compact_at, prune_threshold_percent)
 }
 
 /// True when `used * 100 >= context_window * threshold_percent - headroom * 100`,
@@ -248,6 +269,29 @@ mod tests {
         assert!(skip_compact_after_prune(414_000, 460_000, 10));
         assert!(!skip_compact_after_prune(415_000, 460_000, 10));
         assert!(!skip_compact_after_prune(100, 0, 10));
+    }
+
+    #[test]
+    fn skip_summarizer_never_vetoes_mandatory_or_skip_confirm() {
+        // Plenty of headroom after prune (200k of a 400k line).
+        assert!(skip_summarizer_after_prune(
+            false, false, true, 200_000, 400_000, 10, 500_000
+        ));
+        assert!(
+            !skip_summarizer_after_prune(true, false, true, 200_000, 400_000, 10, 500_000),
+            "mandatory/lossy/overflow must still compact"
+        );
+        assert!(
+            !skip_summarizer_after_prune(false, true, true, 200_000, 400_000, 10, 500_000),
+            "skip-confirm forces the next compact"
+        );
+        assert!(!skip_summarizer_after_prune(
+            false, false, false, 200_000, 400_000, 10, 500_000
+        ));
+        assert!(
+            !skip_summarizer_after_prune(false, false, true, 501_000, 400_000, 10, 500_000),
+            "still over the full window must compact"
+        );
     }
 
     /// Property: with `headroom == 0` the helper agrees with

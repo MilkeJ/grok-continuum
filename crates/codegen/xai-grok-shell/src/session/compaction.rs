@@ -402,6 +402,8 @@ pub(crate) struct AutoCompactTriggerInfo {
     pub reason_override: Option<&'static str>,
     /// When true, Continuum skip cannot veto this compact (force compact,
     /// API overflow recovery). Family-switch uses `lossy_input` instead.
+    /// Compact-time prune still runs so the summarizer does not see mega-turn
+    /// tool blobs.
     pub mandatory: bool,
 }
 /// The "always fits" lossy summarization budget (~70% of window, minus tool definitions); shared by the ladder's Lossy step and the cold Lossy start.
@@ -2269,28 +2271,25 @@ impl SessionActor {
     /// Continuum: prune bulky tool results at the compact line, then skip the
     /// summarizer when remaining headroom is at least `prune_threshold`% of
     /// that line. The last tool result is never dropped (refetch loop).
-    /// Returns `true` when compact should be skipped.
+    ///
+    /// Prune always runs when configured, including mandatory overflow,
+    /// family-switch, and force compact — skip cannot veto those, but the
+    /// summarizer must still see the reclaimed prefix. Returns `true` when
+    /// compact should be skipped.
     async fn maybe_skip_compact_after_prune(
         &self,
         trigger_info: &AutoCompactTriggerInfo,
         lossy_input: bool,
     ) -> bool {
-        if lossy_input || trigger_info.mandatory {
-            return false;
-        }
-        if self
+        let must_compact = lossy_input || trigger_info.mandatory;
+        let skip_confirm = self
             .compaction
             .skip_confirm_pending
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
+        if skip_confirm {
             tracing::info!("pre-compact skip confirmation: compacting after a skipped pass");
-            let _ = self.chat_state_handle.apply_pre_compact_prune().await;
-            return false;
         }
         let outcome = self.chat_state_handle.apply_pre_compact_prune().await;
-        if !outcome.applied {
-            return false;
-        }
         let compact_at = xai_token_estimation::compact_line_tokens(
             trigger_info.context_window,
             self.compaction.threshold_percent.get(),
@@ -2298,30 +2297,40 @@ impl SessionActor {
         // Last tool was kept. If it is larger than remaining room to the
         // compact line, dropping it would only invite a refetch loop — we
         // already kept it, so a skip decision uses tokens_after as-is.
-        let last_exceeds_gap = outcome.last_tool_tokens
-            > compact_at.saturating_sub(outcome.tokens_after);
+        let last_exceeds_gap =
+            outcome.last_tool_tokens > compact_at.saturating_sub(outcome.tokens_after);
         let still_over_window = outcome.tokens_after > trigger_info.context_window;
         let enough_headroom = xai_token_estimation::skip_compact_after_prune(
             outcome.tokens_after,
             compact_at,
             outcome.prune_threshold,
         );
-        tracing::info!(
-            tokens_before = outcome.tokens_before,
-            tokens_after = outcome.tokens_after,
-            last_tool_tokens = outcome.last_tool_tokens,
-            compact_at,
-            prune_threshold = outcome.prune_threshold,
-            pruned_count = outcome.pruned_count,
-            last_exceeds_gap,
-            still_over_window,
-            enough_headroom,
-            "pre-compact prune evaluated"
-        );
-        if still_over_window {
-            return false;
+        if outcome.applied {
+            tracing::info!(
+                tokens_before = outcome.tokens_before,
+                tokens_after = outcome.tokens_after,
+                last_tool_tokens = outcome.last_tool_tokens,
+                compact_at,
+                prune_threshold = outcome.prune_threshold,
+                pruned_count = outcome.pruned_count,
+                last_exceeds_gap,
+                still_over_window,
+                enough_headroom,
+                must_compact,
+                skip_confirm,
+                "pre-compact prune evaluated"
+            );
         }
-        if enough_headroom {
+        let skip = xai_token_estimation::skip_summarizer_after_prune(
+            must_compact,
+            skip_confirm,
+            outcome.applied,
+            outcome.tokens_after,
+            compact_at,
+            outcome.prune_threshold,
+            trigger_info.context_window,
+        );
+        if skip {
             self.compaction
                 .skip_confirm_pending
                 .store(true, std::sync::atomic::Ordering::Relaxed);
