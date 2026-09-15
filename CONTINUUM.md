@@ -1,6 +1,8 @@
-# Grok Continuum
+# Groxy (Grok Continuum)
 
-Unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on `MilkeJ/grok-continuum` are welcome. Unsolicited pull requests are not accepted, matching upstream.
+**Groxy** is the product name going forward for this unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on `MilkeJ/grok-continuum` are welcome. Unsolicited pull requests are not accepted, matching upstream.
+
+This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `c4ea71cfdbcdb21e32e41bc25a0043d7d4836714` (crate still labeled 1.0.24). The verified 1.0.24 tester remains `grokc`; this tree installs as `groxy`.
 
 When auto-compaction would fire, Continuum can prune tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
 
@@ -38,13 +40,13 @@ Loop protection is the kept last tool result, not an iteration counter. If that 
 
 ## Build and run
 
-Install a separate `grokc` binary. Do not overwrite the stock `grok` CLI.
+Install a separate `groxy` binary. Do not overwrite the stock `grok` CLI or the 1.0.24 `grokc` tester.
 
 ```bash
-export CARGO_TARGET_DIR="$PWD/target/continuum"
+export CARGO_TARGET_DIR="$PWD/target/groxy"
 cargo build -p xai-grok-pager-bin --release
-install -m 755 "$CARGO_TARGET_DIR/release/xai-grok-pager" "$HOME/.local/bin/grokc"
-grokc --version
+install -m 755 "$CARGO_TARGET_DIR/release/xai-grok-pager" "$HOME/.local/bin/groxy"
+groxy --version
 ```
 
 Enable the policy in Grok config (`~/.grok/config.toml`, or a dedicated `GROK_HOME` for isolated tester runs):
@@ -56,7 +58,7 @@ prune_threshold = 10
 drop_consumed_tool_bodies = true
 ```
 
-Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images) and reseeds `total_tokens` from the pruned estimate, so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `grokc inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
+Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images) and reseeds `total_tokens` from the pruned estimate, so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `groxy inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
 
 ## Remotes
 
