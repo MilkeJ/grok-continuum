@@ -4444,6 +4444,46 @@ async fn apply_pre_compact_prune_is_noop_when_flag_off() {
 }
 
 #[tokio::test]
+async fn apply_pre_compact_prune_not_applied_when_nothing_to_reclaim() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: true,
+        drop_consumed_tool_bodies: true,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+    handle.push_user_message(ConversationItem::user("mega"));
+    handle.increment_prompt_index();
+    handle.push_tool_result(ConversationItem::tool_result("c1", "only last"));
+    let _ = handle.get_conversation_len().await;
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(!outcome.applied);
+    assert_eq!(outcome.pruned_count, 0);
+    let conv = handle.get_conversation().await;
+    let tools: Vec<_> = conv
+        .iter()
+        .filter_map(|i| match i {
+            ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, ["only last"]);
+}
+
+#[tokio::test]
 async fn apply_pre_compact_prune_runs_with_aging_keep_last_n_still_set() {
     use crate::actor::ChatStateActor;
     use crate::persistence::MockChatPersistence;

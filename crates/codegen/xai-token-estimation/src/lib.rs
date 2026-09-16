@@ -104,12 +104,25 @@ pub fn skip_compact_after_prune(used: u64, compact_at: u64, prune_threshold_perc
     remaining >= need
 }
 
+/// True when the kept last tool result is larger than remaining room to
+/// `compact_at`. Skip must fail in that case: the last blob is never dropped,
+/// so compacting is the only way off the line.
+#[inline]
+pub fn last_tool_exceeds_compact_gap(
+    last_tool_tokens: u64,
+    tokens_after: u64,
+    compact_at: u64,
+) -> bool {
+    last_tool_tokens > compact_at.saturating_sub(tokens_after)
+}
+
 /// Whether Continuum should skip the summarizer after compact-time prune.
 ///
 /// The caller must still **run** prune before this decision. Mandatory compact
-/// (force, API overflow), lossy/family-switch, skip-confirm, a disabled prune,
-/// or a post-prune total still over the full window always compact. Headroom
-/// is [`skip_compact_after_prune`].
+/// (force, API overflow), lossy/family-switch, skip-confirm, a prune that
+/// reclaimed nothing (`prune_applied` false), a last tool larger than remaining
+/// room to `compact_at`, or a post-prune total still over the full window
+/// always compact. Headroom is [`skip_compact_after_prune`].
 #[inline]
 pub fn skip_summarizer_after_prune(
     must_compact: bool,
@@ -119,11 +132,15 @@ pub fn skip_summarizer_after_prune(
     compact_at: u64,
     prune_threshold_percent: u8,
     context_window: u64,
+    last_tool_tokens: u64,
 ) -> bool {
     if must_compact || skip_confirm || !prune_applied {
         return false;
     }
     if tokens_after > context_window {
+        return false;
+    }
+    if last_tool_exceeds_compact_gap(last_tool_tokens, tokens_after, compact_at) {
         return false;
     }
     skip_compact_after_prune(tokens_after, compact_at, prune_threshold_percent)
@@ -271,25 +288,46 @@ mod tests {
 
     #[test]
     fn skip_summarizer_never_vetoes_mandatory_or_skip_confirm() {
-        // Plenty of headroom after prune (200k of a 400k line).
+        // Plenty of headroom after prune (200k of a 400k line). last_tool = 0.
         assert!(skip_summarizer_after_prune(
-            false, false, true, 200_000, 400_000, 10, 500_000
+            false, false, true, 200_000, 400_000, 10, 500_000, 0
         ));
         assert!(
-            !skip_summarizer_after_prune(true, false, true, 200_000, 400_000, 10, 500_000),
+            !skip_summarizer_after_prune(true, false, true, 200_000, 400_000, 10, 500_000, 0),
             "mandatory/lossy/overflow must still compact"
         );
         assert!(
-            !skip_summarizer_after_prune(false, true, true, 200_000, 400_000, 10, 500_000),
+            !skip_summarizer_after_prune(false, true, true, 200_000, 400_000, 10, 500_000, 0),
             "skip-confirm forces the next compact"
         );
-        assert!(!skip_summarizer_after_prune(
-            false, false, false, 200_000, 400_000, 10, 500_000
-        ));
         assert!(
-            !skip_summarizer_after_prune(false, false, true, 501_000, 400_000, 10, 500_000),
+            !skip_summarizer_after_prune(false, false, false, 200_000, 400_000, 10, 500_000, 0),
+            "skip requires an actual reclaim"
+        );
+        assert!(
+            !skip_summarizer_after_prune(false, false, true, 501_000, 400_000, 10, 500_000, 0),
             "still over the full window must compact"
         );
+    }
+
+    #[test]
+    fn last_tool_exceeds_compact_gap_is_strictly_larger_than_remaining() {
+        // compact_at 400k, used 200k → 200k remaining.
+        assert!(!last_tool_exceeds_compact_gap(200_000, 200_000, 400_000));
+        assert!(last_tool_exceeds_compact_gap(200_001, 200_000, 400_000));
+        assert!(!last_tool_exceeds_compact_gap(0, 360_000, 400_000));
+        assert!(last_tool_exceeds_compact_gap(1, 400_000, 400_000));
+    }
+
+    #[test]
+    fn skip_summarizer_fails_when_last_tool_exceeds_gap() {
+        // 200k used of 400k line, 200k remaining; last blob 200_001 → compact.
+        assert!(!skip_summarizer_after_prune(
+            false, false, true, 200_000, 400_000, 10, 500_000, 200_001
+        ));
+        assert!(skip_summarizer_after_prune(
+            false, false, true, 200_000, 400_000, 10, 500_000, 200_000
+        ));
     }
 
     /// Property: with `headroom == 0` the helper agrees with

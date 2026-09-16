@@ -1,0 +1,12 @@
+[
+  {
+    "category": "fixes",
+    "description": "**Skip after compact-time prune** now requires that prune actually reclaimed a tool body (`pruned_count > 0`).",
+    "breaking_change": false
+  },
+  {
+    "category": "fixes",
+    "description": "**Skip fails** when the kept last tool result is larger than remaining room to the compact line.",
+    "breaking_change": false
+  }
+]
