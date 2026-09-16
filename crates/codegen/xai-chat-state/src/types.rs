@@ -110,7 +110,9 @@ impl Default for PruningConfig {
 /// later samples and the summarizer must see the reclaimed history).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreCompactPruneOutcome {
-    /// False when pruning is disabled or `prune_before_compact` is off.
+    /// True only when compact-time prune actually reclaimed at least one body.
+    /// False when pruning is disabled, `prune_before_compact` is off, or
+    /// nothing shrank (skip must not fire on a no-op prune).
     pub applied: bool,
     pub tokens_before: u64,
     pub tokens_after: u64,

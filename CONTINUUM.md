@@ -2,7 +2,7 @@
 
 **Groxy** is the product name going forward for this unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on `MilkeJ/grok-continuum` are welcome. Unsolicited pull requests are not accepted, matching upstream.
 
-This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `c4ea71cfdbcdb21e32e41bc25a0043d7d4836714` (crate still labeled 1.0.24). The verified 1.0.24 tester remains `grokc`; this tree installs as `groxy`.
+This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `c4ea71cfdbcdb21e32e41bc25a0043d7d4836714` (dump includes work that shipped in official 1.0.25). Groxy versions this tree as **1.0.25**. The verified 1.0.24 tester remains `grokc`; this tree installs as `groxy`.
 
 When auto-compaction would fire, Continuum can prune tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
 
@@ -30,8 +30,8 @@ When `prune_before_compact` is on and auto-compact would run:
 1. Run a compact-time prune on **retained** history (not only the API clone).
 2. Never drop the **last** tool result (it may not have been reasoned; dropping it causes a refetch loop).
 3. With `drop_consumed_tool_bodies`, hard-clear every other body that would shrink. Off: hard-clear only bulky bodies over `soft_trim_threshold`.
-4. Recompute tokens. Compact line `compact_at` is `context_window * auto_compact_threshold_percent / 100` (400k on a 500k window at 80%; if that line moves to 460k, the 10% remaining requirement moves with it).
-5. Skip compact when remaining tokens until `compact_at` are **≥ `prune_threshold`% of `compact_at`**. Example: 370k after prune of 400k still compact (30k remaining < 40k); 200k continues the turn.
+4. Skip math uses last API `total_tokens` (the prune reseed of provider total is a no-op). Restoration is prevented by writing placeholders into **retained** history, not by a new token series. Compact line `compact_at` is `context_window * auto_compact_threshold_percent / 100` (400k on a 500k window at 80%; if that line moves to 460k, the 10% remaining requirement moves with it).
+5. Skip compact when remaining tokens until `compact_at` are **≥ `prune_threshold`% of `compact_at`**. Example: 370k after prune of 400k still compact (30k remaining < 40k); 200k continues the turn. Skip requires that prune actually reclaimed at least one body.
 6. If after prune the total still exceeds the **full** context window, compact anyway (cannot sample).
 7. Skip cannot veto a **mandatory** compact (force compact, API overflow recovery, model-family switch). Prune still runs on those paths so the summarizer sees placeholders instead of mega-turn blobs.
 8. If compact still runs, the summarizer sees the already-pruned prefix.
@@ -58,7 +58,7 @@ prune_threshold = 10
 drop_consumed_tool_bodies = true
 ```
 
-Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images) and reseeds `total_tokens` from the pruned estimate, so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `groxy inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
+Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images), so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. The `total_tokens` reseed from the pruned estimate is a no-op against last API total. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `groxy inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
 
 ## Remotes
 
