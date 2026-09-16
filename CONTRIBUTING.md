@@ -1,9 +1,9 @@
 # Contributing
 
-This repository does **not** accept external pull requests or unsolicited
-patches.
+This Groxy fork does **not** accept external pull requests or unsolicited
+patches. Issues and discussions are welcome.
 
-SpaceXAI develops this software internally. The public tree is published for
+SpaceXAI develops grok-build internally. The public tree is published for
 source transparency and local builds under the terms of the Apache License,
 Version 2.0 (see [`LICENSE`](LICENSE)).
 
