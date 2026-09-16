@@ -459,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn test_memory_v2_renders_filesystem_instructions_and_roots() {
+    fn test_memory_v2_flag_does_not_inject_stock_v2_paths() {
         let mut placeholders = default_placeholders();
         jset(
             &mut placeholders,
@@ -479,12 +479,9 @@ mod tests {
 
         let prompt = render_base(&default_renderer(), &placeholders);
         assert!(prompt.contains("<memory>"));
-        assert!(prompt.contains("/home/test/.grok/memory-v2/global"));
-        assert!(prompt.contains("/home/test/.grok/memory-v2/workspaces/project"));
-        assert!(prompt.contains("topics/"));
-        assert!(prompt.contains("observations/_inbox/"));
-        assert!(prompt.contains("NEVER edit it directly"));
-        assert!(prompt.contains("read the topic files whose titles cover it"));
+        assert!(prompt.contains(".index.md"));
+        assert!(!prompt.contains("/home/test/.grok/memory-v2/global"));
+        assert!(!prompt.contains("observations/_inbox/"));
         assert!(!prompt.contains("memory_save"));
     }
 

@@ -1,6 +1,6 @@
 # Groxy
 
-**This is [Groxy](CONTINUUM.md), an unofficial experimental fork of Grok Build.** It is not an xAI product. The tree below is still the Apache-2.0 grok-build source, with Continuum policy on public `SOURCE_REV` `c4ea71cf` (Groxy **1.0.25**). Default branch: `groxy-1.0.25`.
+**This is [Groxy](CONTINUUM.md), an unofficial experimental fork of Grok Build.** It is not an xAI product. The tree below is still the Apache-2.0 grok-build source, with Continuum policy on public `SOURCE_REV` `be7ce6e8` (in-tree **1.0.32**). Branch: `groxy-1.0.32`.
 
 **Why it exists.** Stock auto-compact rewrites a long turn into a summary. Groxy can **prune consumed tool output first** and skip that rewrite when reclaim leaves enough room, so a mega-turn stays coherent. Session notes live in the **working directory** (`.index.md`, `.memory/`), not in stock product memory.
 
@@ -35,12 +35,11 @@ Leave `[memory]` **off**. Pruning is not gated on `[memory].enabled`. Confirm wi
 Do **not** set:
 
 ```toml
-[memory]
+[memory_v2]
 enabled = true
-mode = "v2"
 ```
 
-v2 stores notes under `~/.grok/memory-v2/` and tells the model those are the only memory paths. Groxy always injects cwd `.index.md` / `.memory/` (subagents: `.memory/subagents/` only). Enabling both is a split-brain contract. Workspace file memory is prompt-only and always on.
+(`memory.mode = "v2"` is a no-op on this dump.) Stock v2 stores notes under `~/.grok/memory-v2/` and tells the model those are the only memory paths. Groxy always injects cwd `.index.md` / `.memory/` (subagents: `.memory/subagents/` only) and does not emit the stock v2 `<memory>` block. Enabling v2 is still a split-brain store. Workspace file memory is prompt-only and always on.
 
 Policy detail: [CONTINUUM.md](CONTINUUM.md). Upstream build/docs follow.
 
