@@ -404,8 +404,11 @@ impl ChatStateActor {
     }
 
     /// Compact-time prune of live history. Reclaims non-last tool results
-    /// (any size that would shrink), reseeds token totals, and reports
-    /// whether the caller can skip the summarizer pass.
+    /// (any size that would shrink) into retained history and reports whether
+    /// the caller can skip the summarizer. `applied` is true only when at
+    /// least one body was rewritten. Provider `total_tokens` stays on the last
+    /// API total (the estimate/reseed ratio cancels); restoration is prevented
+    /// by the placeholders, not by a new token series.
     pub(super) fn apply_pre_compact_prune(&mut self) -> crate::types::PreCompactPruneOutcome {
         use super::request_builder::{
             last_tool_result_tokens, prune_conversation_before_compact,
@@ -453,7 +456,7 @@ impl ChatStateActor {
         }
 
         crate::types::PreCompactPruneOutcome {
-            applied: true,
+            applied: pruned_count > 0,
             tokens_before,
             tokens_after,
             last_tool_tokens,
@@ -464,8 +467,9 @@ impl ChatStateActor {
 
     /// Persist aging prune into retained history when `drop_consumed_tool_bodies`
     /// is on. Clone-only aging is what made the 50% gate flip and restore
-    /// blobs; reseeding `total_tokens` from the pruned estimate keeps the
-    /// next send on the low series.
+    /// blobs; writing placeholders into retained history is what keeps them
+    /// gone. The `total_tokens` reseed from the pruned estimate is a no-op
+    /// (ratio cancels against the last API total).
     pub(super) fn persist_aging_prune(&mut self) {
         if !self.pruning_config.enabled || !self.pruning_config.drop_consumed_tool_bodies {
             return;
