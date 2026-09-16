@@ -94,6 +94,8 @@
 
 # 1.0.32 — 2026-09-14
 
+Groxy overlay on this dump (`SOURCE_REV` `be7ce6e8`): Continuum prune-before-compact, cwd `.index.md` / `.memory/`, skip only after a real reclaim and not when the last tool exceeds remaining room. Stock `[memory_v2]` prompt block is not emitted.
+
 ## Bug Fixes
 
 - **Plugin and skill listings** from x.ai/plugins/list and x.ai/skills/* now reflect the latest config.toml even before the first session.
