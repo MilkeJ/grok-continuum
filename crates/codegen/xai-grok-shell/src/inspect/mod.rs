@@ -2884,6 +2884,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn print_human_includes_compaction_pruning_table() {
+        let mut report = empty_report();
+        report.compaction_pruning.prune_before_compact = true;
+        report.compaction_pruning.drop_consumed_tool_bodies = true;
+        report.compaction_pruning.prune_threshold = 10;
+        let mut out = Vec::new();
+        print_human(&report, &mut out).expect("buffer write succeeds");
+        let text = String::from_utf8(out).unwrap();
+        for needle in [
+            "Compaction pruning",
+            "prune_before_compact: true",
+            "drop_consumed_tool_bodies: true",
+            "prune_threshold: 10",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn write_inspect_json_includes_compaction_pruning() {
+        let report = empty_report();
+        let mut out = Vec::new();
+        write_inspect(&report, true, &mut out).expect("json write succeeds");
+        let v: serde_json::Value = serde_json::from_slice(&out).expect("json");
+        assert_eq!(v["compactionPruning"]["pruneThreshold"], 10);
+        assert_eq!(v["compactionPruning"]["pruneBeforeCompact"], false);
+        assert_eq!(v["compactionPruning"]["keepLastNTurns"], 3);
+    }
+
     /// The managed-policy lines must go through the injected writer, never `println!`.
     #[test]
     fn print_human_policy_lines_use_the_injected_writer() {

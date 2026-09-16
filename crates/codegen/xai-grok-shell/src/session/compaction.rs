@@ -2277,10 +2277,13 @@ impl SessionActor {
             self.compaction.threshold_percent.get(),
         );
         // Last tool was kept. If it is larger than remaining room to the
-        // compact line, dropping it would only invite a refetch loop — we
-        // already kept it, so a skip decision uses tokens_after as-is.
-        let last_exceeds_gap =
-            outcome.last_tool_tokens > compact_at.saturating_sub(outcome.tokens_after);
+        // compact line, skip fails and compact proceeds (never drop the last
+        // blob — that causes a refetch loop).
+        let last_exceeds_gap = xai_token_estimation::last_tool_exceeds_compact_gap(
+            outcome.last_tool_tokens,
+            outcome.tokens_after,
+            compact_at,
+        );
         let still_over_window = outcome.tokens_after > trigger_info.context_window;
         let enough_headroom = xai_token_estimation::skip_compact_after_prune(
             outcome.tokens_after,
@@ -2311,6 +2314,7 @@ impl SessionActor {
             compact_at,
             outcome.prune_threshold,
             trigger_info.context_window,
+            outcome.last_tool_tokens,
         );
         if skip {
             self.compaction
