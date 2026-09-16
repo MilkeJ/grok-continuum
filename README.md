@@ -1,3 +1,51 @@
+# Groxy
+
+**This is [Groxy](CONTINUUM.md), an unofficial experimental fork of Grok Build.** It is not an xAI product. The tree below is still the Apache-2.0 grok-build source, with Continuum policy on public `SOURCE_REV` `c4ea71cf` (Groxy **1.0.25**). Default branch: `groxy-1.0.25`.
+
+**Why it exists.** Stock auto-compact rewrites a long turn into a summary. Groxy can **prune consumed tool output first** and skip that rewrite when reclaim leaves enough room, so a mega-turn stays coherent. Session notes live in the **working directory** (`.index.md`, `.memory/`), not in stock product memory.
+
+Unsolicited pull requests are not accepted. Issues and discussions are welcome.
+
+## Using Groxy
+
+Install a **separate** `groxy` binary. Do not overwrite the official `grok` CLI.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target/groxy"
+cargo build -p xai-grok-pager-bin --release
+install -m 755 "$CARGO_TARGET_DIR/release/xai-grok-pager" "$HOME/.local/bin/groxy"
+groxy --version
+```
+
+### Config required for the full fork behavior
+
+In `~/.grok/config.toml` (or a dedicated `GROK_HOME`):
+
+```toml
+[compaction.pruning]
+prune_before_compact = true
+prune_threshold = 10
+drop_consumed_tool_bodies = true
+```
+
+Leave `[memory]` **off**. Pruning is not gated on `[memory].enabled`. Confirm with `groxy inspect` (Compaction pruning table).
+
+### Do not enable stock memory v2
+
+Do **not** set:
+
+```toml
+[memory]
+enabled = true
+mode = "v2"
+```
+
+v2 stores notes under `~/.grok/memory-v2/` and tells the model those are the only memory paths. Groxy always injects cwd `.index.md` / `.memory/` (subagents: `.memory/subagents/` only). Enabling both is a split-brain contract. Workspace file memory is prompt-only and always on.
+
+Policy detail: [CONTINUUM.md](CONTINUUM.md). Upstream build/docs follow.
+
+---
+
 <div align="center">
 
 <h1>

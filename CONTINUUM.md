@@ -1,6 +1,6 @@
 # Groxy (Grok Continuum)
 
-**Groxy** is the product name going forward for this unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on `MilkeJ/grok-continuum` are welcome. Unsolicited pull requests are not accepted, matching upstream.
+**Groxy** is the product name going forward for this unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on this repository are welcome. Unsolicited pull requests are not accepted, matching upstream.
 
 This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `c4ea71cfdbcdb21e32e41bc25a0043d7d4836714` (dump includes work that shipped in official 1.0.25). Groxy versions this tree as **1.0.25**. The verified 1.0.24 tester remains `grokc`; this tree installs as `groxy`.
 
@@ -58,9 +58,9 @@ prune_threshold = 10
 drop_consumed_tool_bodies = true
 ```
 
-Memory can stay off. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images), so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. The `total_tokens` reseed from the pruned estimate is a no-op against last API total. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `groxy inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
+Leave `[memory]` off. Do **not** set `memory.mode = "v2"` — stock v2 (`~/.grok/memory-v2/`) conflicts with Groxy's always-on cwd `.index.md` / `.memory/`. `[compaction.pruning]` is not gated on `[memory].enabled`. Stock aging (`keep_last_n_turns`, 50% request-copy gate, retained hard-clear at `hard_clear_age_turns`) still runs as a **clone-only** excerpt when `drop_consumed_tool_bodies` is off. With the flag on, that same aging pass writes into **retained** history (bodies and inline images), so a later sample cannot restore the blobs just because usage falls below 50% and the gate turns off. The `total_tokens` reseed from the pruned estimate is a no-op against last API total. Synthetic User items (compaction meta, reminders) do not count as turns. Last-N turns stay full. Compact-time prune is the extra pass at the compact line (mega-turn non-last bodies, last result kept), including mandatory overflow / family-switch / force compact. Skip cannot veto those; it only skips the summarizer on a normal auto-compact when prune left enough room. After a skip, if usage is still over the compact line on the next check, compact proceeds. `groxy inspect` prints the pruning table. Two-pass prefire fingerprints the prefix; if prune rewrites history first, a stale NOTE1 is dropped and compact falls back to single-pass.
 
 ## Remotes
 
 - `upstream`: `xai-org/grok-build`
-- `origin`: `MilkeJ/grok-continuum`
+- `origin`: this GitHub repository (`Groxy`)
