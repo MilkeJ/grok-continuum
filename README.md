@@ -1,6 +1,6 @@
 # Groxy
 
-**This is [Groxy](CONTINUUM.md), an unofficial experimental fork of Grok Build.** It is not an xAI product. The tree below is still the Apache-2.0 grok-build source, with Continuum policy on public `SOURCE_REV` `be7ce6e8` (in-tree **1.0.32**). Branch: `groxy-1.0.32`.
+**This is [Groxy](CONTINUUM.md), an unofficial experimental fork of Grok Build.** It is not an xAI product. The tree below is still the Apache-2.0 grok-build source, with Continuum policy on public `SOURCE_REV` `9bb727cc` (in-tree **1.0.38**). Branch: `groxy-1.0.38`.
 
 **Why it exists.** Stock auto-compact rewrites a long turn into a summary. Groxy can **prune consumed tool output first** and skip that rewrite when reclaim leaves enough room, so a mega-turn stays coherent. Session notes live in the **working directory** (`.index.md`, `.memory/`), not in stock product memory.
 

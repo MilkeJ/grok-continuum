@@ -115,6 +115,8 @@
 
 # 1.0.38 — 2026-09-19
 
+Groxy overlay on this dump (`SOURCE_REV` `9bb727cc`): Continuum prune-before-compact, cwd `.index.md` / `.memory/`, skip after reclaim (reseed from pruned estimate), subagent stubs with session id, older web_search URL dumps dropped. Stock v2 `<memory>` prompt block is not emitted. `/memory` is stock TUI for grok-home notes, not Groxy cwd memory.
+
 ## Features
 
 - **Long agent replies** in prompt-suggestion transcripts are no longer cut off mid-sentence.
