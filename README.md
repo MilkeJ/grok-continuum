@@ -39,7 +39,7 @@ Do **not** set:
 enabled = true
 ```
 
-(`memory.mode = "v2"` is a no-op on this dump.) Stock v2 stores notes under `~/.grok/memory-v2/` and tells the model those are the only memory paths. Groxy always injects cwd `.index.md` / `.memory/` (subagents: `.memory/subagents/` only) and does not emit the stock v2 `<memory>` block. Enabling v2 is still a split-brain store. Workspace file memory is prompt-only and always on.
+(`memory.mode = "v2"` is a no-op on this dump.) Stock v2 stores notes under `~/.grok/memory-v2/`. Groxy always injects cwd `.index.md` / `.memory/` (subagents: `.memory/subagents/` only) and does not emit the stock v2 `<memory>` block. `/memory` `t` cannot turn product memory on when it is off in config. Workspace file memory is prompt-only and always on.
 
 Policy detail: [CONTINUUM.md](CONTINUUM.md). Upstream build/docs follow.
 

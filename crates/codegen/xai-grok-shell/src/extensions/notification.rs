@@ -1220,7 +1220,8 @@ fn default_true() -> bool {
 pub enum MemoryDisabledReason {
     /// Turned off with `/memory off`; `/memory on` re-enables it.
     SessionToggle,
-    /// `[memory] enabled = false` in the effective TOML; `/memory on` enables it for this session only.
+    /// `[memory] enabled = false` in the effective TOML. Groxy does not allow `/memory on`
+    /// for this reason (cwd `.index.md` / `.memory/` is the model contract).
     ConfigOptOut,
     /// `--no-memory` or `GROK_MEMORY=0` turned memory off for the whole process; it cannot be enabled until a new session.
     ProcessDisabled,

@@ -740,150 +740,29 @@ async fn v2_session_is_pinned_to_isolated_storage_and_disables_legacy_pipeline()
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             let message = disabled_actor.memory_toggle(true).await;
             assert!(
-                message.contains("`[memory] enabled = false`"),
-                "the toggle must say the config default still applies, got: {message}"
-            );
-            assert!(disabled_actor.memory.is_enabled());
-            assert_eq!(disabled_actor.memory.disabled_reason(), None);
-            assert_eq!(
-                disabled_actor.memory.storage().unwrap().mode(),
-                crate::config::MemoryMode::V2
-            );
-            assert!(!disabled_actor.memory.uses_legacy_pipeline());
-            let access = bridge
-                .read_resource::<xai_grok_tools::types::memory_v2::MemoryV2AccessResource>()
-                .await
-                .expect("/memory on installs the v2 file-access policy on the tool bridge");
-            let enabled_storage = disabled_actor.memory.storage().unwrap();
-            assert_eq!(
-                access.0.scope_roots(),
-                [
-                    enabled_storage.global_dir().to_path_buf(),
-                    enabled_storage.workspace_dir().to_path_buf(),
-                ]
+                message.contains("Product memory cannot be enabled in Groxy"),
+                "Groxy refuses /memory on from config opt-out, got: {message}"
             );
             assert!(
-                disabled_actor.rebuild_spec.memory_v2_access.get().is_some(),
-                "a later zero-turn rebuild must keep memory on"
-            );
-            {
-                let agent = disabled_actor.agent.borrow();
-                let context = agent.prompt_context();
-                assert!(context.memory_v2_enabled);
-                assert_eq!(
-                    context.memory_global_path.as_deref(),
-                    Some(enabled_storage.global_dir().to_string_lossy().as_ref())
-                );
-                assert!(
-                    agent.system_prompt().contains("<memory>"),
-                    "the system prompt must carry the memory section after /memory on"
-                );
-            }
-            assert!(
-                !disabled_actor
-                    .memory
-                    .context_injected
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                "/memory on re-arms first-turn manifest injection"
-            );
-            assert!(
-                disabled_actor.memory.can_capture_v2(),
-                "capture is available once memory is on"
-            );
-            {
-                let head = disabled_actor
-                    .chat_state_handle
-                    .get_conversation()
-                    .await
-                    .into_iter()
-                    .find_map(|item| match item {
-                        xai_grok_sampling_types::ConversationItem::System(sys) => {
-                            Some(sys.content.to_string())
-                        }
-                        _ => None,
-                    })
-                    .expect("toggle-on installs a System head");
-                assert!(head.contains("<memory>"));
-                let with_index = format!(
-                    "{head}\n\n{}\nremembered note\n{}",
-                    xai_chat_state::MEMORY_CONTEXT_OPEN_TAG,
-                    xai_chat_state::MEMORY_CONTEXT_CLOSE_TAG
-                );
-                disabled_actor
-                    .chat_state_handle
-                    .replace_system_head(&with_index)
-                    .await;
-            }
-            disabled_actor.state.lock().await.running_task = Some(running_task_stub("busy"));
-            let message = disabled_actor.memory_toggle(false).await;
-            assert!(
-                message.contains("when the current turn finishes"),
-                "a deferred prompt swap must be reported, got: {message}"
+                message.contains(".index.md"),
+                "refusal must point at cwd notes, got: {message}"
             );
             assert!(!disabled_actor.memory.is_enabled());
-            assert!(
-                bridge
-                    .read_resource::<xai_grok_tools::types::memory_v2::MemoryV2AccessResource>()
-                    .await
-                    .is_none()
-            );
-            assert!(disabled_actor.rebuild_spec.memory_v2_access.get().is_none());
-            assert!(
-                disabled_actor
-                    .memory
-                    .prompt_sync_pending
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            );
-            assert!(
-                disabled_actor
-                    .agent
-                    .borrow()
-                    .system_prompt()
-                    .contains("<memory>"),
-                "the running turn keeps its prompt"
-            );
             assert_eq!(
-                disabled_actor.sync_v2_memory_prompt().await,
-                super::memory_control::MemoryPromptSync::DeferredForTurn
-            );
-            if let Some(task) = disabled_actor.state.lock().await.running_task.take() {
-                task.handle.abort();
-            }
-            assert_eq!(
-                disabled_actor.sync_v2_memory_prompt().await,
-                super::memory_control::MemoryPromptSync::Applied
+                disabled_actor.memory.disabled_reason(),
+                Some(crate::extensions::notification::MemoryDisabledReason::ConfigOptOut),
             );
             assert!(
                 !disabled_actor
-                    .memory
-                    .prompt_sync_pending
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            );
-            {
-                let agent = disabled_actor.agent.borrow();
-                assert!(!agent.prompt_context().memory_v2_enabled);
-                assert!(!agent.system_prompt().contains("<memory>"));
-            }
-            let head = disabled_actor
-                .chat_state_handle
-                .get_conversation()
-                .await
-                .into_iter()
-                .find_map(|item| match item {
-                    xai_grok_sampling_types::ConversationItem::System(sys) => {
-                        Some(sys.content.to_string())
-                    }
-                    _ => None,
-                })
-                .expect("the System head survives the toggle");
-            assert!(!head.contains("<memory>"), "{head}");
-            assert!(
-                !head.contains(xai_chat_state::MEMORY_CONTEXT_OPEN_TAG),
-                "the injected index must not outlive /memory off: {head}"
+                    .agent
+                    .borrow()
+                    .prompt_context()
+                    .memory_v2_enabled
             );
         })
         .await;
 }
+
 #[tokio::test(flavor = "current_thread")]
 #[allow(clippy::field_reassign_with_default)]
 async fn process_force_disable_hides_memory_command_and_refuses_toggle() {
