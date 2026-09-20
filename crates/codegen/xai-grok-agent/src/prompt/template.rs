@@ -272,11 +272,14 @@ mod tests {
             serde_json::json!(true),
         );
         let prompt = render_base(&r, &placeholders);
+        // Primary 1.0.38 dropped `<tool_calling>`; remaining interpolations
+        // are execute/monitor/task. Continuum cwd memory is always present.
         assert!(
-            prompt.contains("`view_file`"),
-            "Should use overridden 'view_file'"
+            prompt.contains("`run_terminal_cmd`"),
+            "Should use overridden execute tool name"
         );
-        assert!(prompt.contains("`edit`"), "Should use overridden 'edit'");
+        assert!(prompt.contains(".index.md"));
+        assert!(!prompt.contains("memory-v2"));
         assert!(
             !prompt.contains("`read_file`"),
             "Should NOT contain canonical 'read_file'"
