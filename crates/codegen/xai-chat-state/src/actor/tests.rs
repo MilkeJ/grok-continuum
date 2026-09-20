@@ -4650,6 +4650,52 @@ async fn apply_pre_compact_prune_not_applied_when_nothing_to_reclaim() {
 }
 
 #[tokio::test]
+async fn apply_pre_compact_prune_reseeds_below_last_api_total() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: true,
+        drop_consumed_tool_bodies: true,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config_with_window(500_000),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+    handle.push_user_message(ConversationItem::user("mega"));
+    handle.increment_prompt_index();
+    handle.push_tool_result(ConversationItem::tool_result("c1", "x".repeat(20_000)));
+    handle.push_tool_result(ConversationItem::tool_result("c2", "y".repeat(100)));
+    let _ = handle.get_conversation_len().await;
+    handle.record_token_usage(400_000);
+    let before = handle.get_total_tokens().await;
+    assert_eq!(before, 400_000);
+
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(outcome.applied);
+    assert_eq!(outcome.pruned_count, 1);
+    assert!(
+        outcome.tokens_after < 400_000,
+        "reseed must scale with pruned estimate, not stay on last API total (got {})",
+        outcome.tokens_after
+    );
+    assert!(
+        outcome.tokens_after < 300_000,
+        "20k-char body reclaim should move tokens_after well below the compact line (got {})",
+        outcome.tokens_after
+    );
+}
+
+#[tokio::test]
 async fn apply_pre_compact_prune_runs_with_aging_keep_last_n_still_set() {
     use crate::actor::ChatStateActor;
     use crate::persistence::MockChatPersistence;

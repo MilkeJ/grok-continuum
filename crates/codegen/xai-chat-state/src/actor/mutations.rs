@@ -438,8 +438,11 @@ impl ChatStateActor {
 
         let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
         self.state.estimated_tokens_since_model = 0;
-        self.state.estimate_at_last_response = base_estimate;
+        // Reseed *before* replacing `estimate_at_last_response`. The other
+        // order makes ratio = API_total / new_estimate, so tokens_after stays
+        // on the last API total and skip never sees reclaim.
         self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        self.state.estimate_at_last_response = base_estimate;
         let tokens_after = self
             .state
             .total_tokens
@@ -485,8 +488,8 @@ impl ChatStateActor {
         let tokens_before = self.state.total_tokens;
         let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
         self.state.estimated_tokens_since_model = 0;
-        self.state.estimate_at_last_response = base_estimate;
         self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        self.state.estimate_at_last_response = base_estimate;
         tracing::info!(
             cleared,
             tokens_before,
