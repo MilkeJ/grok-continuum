@@ -11,6 +11,12 @@ use crate::types::PruningConfig;
 /// `pub(super)` so `mutations.rs` can use the same string on the retained conversation.
 pub(super) const HARD_CLEAR_PLACEHOLDER: &str = "[Tool result omitted — too old]";
 
+/// Compact-time / aging stub for a consumed `spawn_subagent` report. Includes
+/// the child session id so the parent can still open the full write-up.
+fn subagent_omitted_placeholder(session_id: &str) -> String {
+    format!("[Subagent report omitted — too old; session {session_id}]")
+}
+
 /// Separator inserted between head and tail in soft-trimmed results.
 const SOFT_TRIM_SEPARATOR: &str = "\n\n[…trimmed…]\n\n";
 
@@ -144,6 +150,7 @@ pub(crate) fn prune_conversation(
         return 0;
     }
 
+    let names = tool_call_names(conversation);
     let mut turn_from_end: usize = 0;
     let mut seen_first_user = false;
     let mut pruned = 0usize;
@@ -173,14 +180,14 @@ pub(crate) fn prune_conversation(
 
         // Hard clear: very old tool results → replace entirely.
         if turn_from_end >= config.hard_clear_age_turns {
-            if hard_clear_tool_result(tool_result) {
+            if hard_clear_tool_result(tool_result, names.get(tool_result.tool_call_id.as_str())) {
                 pruned += 1;
             }
             continue;
         }
 
         if config.drop_consumed_tool_bodies {
-            if hard_clear_tool_result(tool_result) {
+            if hard_clear_tool_result(tool_result, names.get(tool_result.tool_call_id.as_str())) {
                 pruned += 1;
             }
             continue;
@@ -207,7 +214,7 @@ pub(crate) fn prune_conversation(
 /// body that would shrink is hard-cleared; otherwise only blobs over
 /// `soft_trim_threshold` (stock bulky-only).
 ///
-/// Returns how many tool results were rewritten.
+/// Returns how many items were rewritten (tool bodies and backend searches).
 pub(crate) fn prune_conversation_before_compact(
     conversation: &mut [ConversationItem],
     config: &PruningConfig,
@@ -216,23 +223,36 @@ pub(crate) fn prune_conversation_before_compact(
         return 0;
     }
 
+    let names = tool_call_names(conversation);
     let last_tool_idx = conversation
         .iter()
         .rposition(|item| matches!(item, ConversationItem::ToolResult(_)));
+    let last_btc_idx = conversation
+        .iter()
+        .rposition(|item| matches!(item, ConversationItem::BackendToolCall(_)));
 
     let mut pruned = 0usize;
     for i in 0..conversation.len() {
-        if Some(i) == last_tool_idx {
-            continue;
-        }
-        let ConversationItem::ToolResult(tool_result) = &mut conversation[i] else {
-            continue;
-        };
-        let content_len = tool_result.content.chars().count();
-        let eligible = config.drop_consumed_tool_bodies
-            || content_len > config.soft_trim_threshold;
-        if eligible && hard_clear_tool_result(tool_result) {
-            pruned += 1;
+        match &mut conversation[i] {
+            ConversationItem::ToolResult(tool_result) if Some(i) != last_tool_idx => {
+                let content_len = tool_result.content.chars().count();
+                let eligible = config.drop_consumed_tool_bodies
+                    || content_len > config.soft_trim_threshold;
+                if eligible
+                    && hard_clear_tool_result(
+                        tool_result,
+                        names.get(tool_result.tool_call_id.as_str()),
+                    )
+                {
+                    pruned += 1;
+                }
+            }
+            ConversationItem::BackendToolCall(call) if Some(i) != last_btc_idx => {
+                if trim_backend_tool_call(call) {
+                    pruned += 1;
+                }
+            }
+            _ => {}
         }
     }
     pruned
@@ -250,16 +270,72 @@ fn should_soft_trim(content_len: usize, config: &PruningConfig) -> bool {
         && content_len > soft_trim_replacement_chars(config)
 }
 
-/// Replace tool content with the hard-clear placeholder when that shrinks it.
-/// Returns `true` when content changed.
+fn tool_call_names(conversation: &[ConversationItem]) -> std::collections::HashMap<String, String> {
+    let mut names = std::collections::HashMap::new();
+    for item in conversation {
+        let ConversationItem::Assistant(asst) = item else {
+            continue;
+        };
+        for call in &asst.tool_calls {
+            names.insert(call.id.to_string(), call.name.clone());
+        }
+    }
+    names
+}
+
+fn is_subagent_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "spawn_subagent" | "task" | "Task" | "Agent"
+    )
+}
+
+fn subagent_id_from_content(content: &str) -> Option<&str> {
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("subagent_id:") {
+            let id = rest.trim();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+        if let Some(rest) = line.strip_prefix("<subagent_meta>id=") {
+            let id = rest.split(',').next().unwrap_or("").trim();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn omitted_placeholder_for(
+    tool_result: &xai_grok_sampling_types::ToolResultItem,
+    tool_name: Option<&String>,
+) -> String {
+    let is_sub = tool_name.is_some_and(|n| is_subagent_tool_name(n))
+        || subagent_id_from_content(&tool_result.content).is_some();
+    if is_sub {
+        let id = subagent_id_from_content(&tool_result.content)
+            .unwrap_or(tool_result.tool_call_id.as_str());
+        subagent_omitted_placeholder(id)
+    } else {
+        HARD_CLEAR_PLACEHOLDER.to_string()
+    }
+}
+
+/// Replace tool content with a shrinking placeholder. Subagent reports keep a
+/// session id so the full write-up remains reachable. Returns `true` on change.
 fn hard_clear_tool_result(
     tool_result: &mut xai_grok_sampling_types::ToolResultItem,
+    tool_name: Option<&String>,
 ) -> bool {
+    let stub = omitted_placeholder_for(tool_result, tool_name);
     let mut changed = false;
-    if tool_result.content.as_ref() != HARD_CLEAR_PLACEHOLDER
-        && tool_result.content.chars().count() > HARD_CLEAR_PLACEHOLDER.chars().count()
+    if tool_result.content.as_ref() != stub
+        && tool_result.content.chars().count() > stub.chars().count()
     {
-        tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+        tool_result.content = std::sync::Arc::<str>::from(stub);
         changed = true;
     }
     if !tool_result.images.is_empty() {
@@ -267,6 +343,25 @@ fn hard_clear_tool_result(
         changed = true;
     }
     changed
+}
+
+/// Drop web_search URL dumps; keep the query. Last search is left to the caller.
+fn trim_backend_tool_call(call: &mut xai_grok_sampling_types::BackendToolCallItem) -> bool {
+    use xai_grok_sampling_types::{BackendToolKind, rs};
+    match &mut call.kind {
+        BackendToolKind::WebSearch(ws) => match &mut ws.action {
+            rs::WebSearchToolCallAction::Search(search) => {
+                let n = search.sources.as_ref().map(|s| s.len()).unwrap_or(0);
+                if n == 0 {
+                    return false;
+                }
+                search.sources = Some(Vec::new());
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Estimated tokens of the last `ToolResult`, or 0 if none exists.
@@ -717,6 +812,131 @@ mod tests {
         }
         if let ConversationItem::ToolResult(tr) = &conv[1] {
             assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        }
+    }
+
+    fn spawn_call(id: &str) -> ConversationItem {
+        ConversationItem::assistant_tool_calls(vec![xai_grok_sampling_types::ToolCall {
+            id: std::sync::Arc::from(id),
+            name: "spawn_subagent".into(),
+            arguments: std::sync::Arc::from("{}"),
+        }])
+    }
+
+    fn subagent_report(call_id: &str, session_id: &str, body_len: usize) -> ConversationItem {
+        let body = "r".repeat(body_len);
+        let content = format!(
+            "{body}\n\n<subagent_result>\nsubagent_id: {session_id}\nsubagent_type: explore\nTo continue this subagent's conversation, use resume_from=\"{session_id}\".\n</subagent_result>"
+        );
+        ConversationItem::tool_result(call_id, content)
+    }
+
+    fn web_search_with_sources(id: &str, n_sources: usize) -> ConversationItem {
+        use xai_grok_sampling_types::{BackendToolCallItem, BackendToolKind, rs};
+        let sources: Vec<serde_json::Value> = (0..n_sources)
+            .map(|i| serde_json::json!({"type": "url", "url": format!("https://ex.test/{i}")}))
+            .collect();
+        let v = serde_json::json!({
+            "id": id,
+            "status": "completed",
+            "action": {
+                "type": "search",
+                "query": "khlb2 lcd cable",
+                "sources": sources
+            }
+        });
+        let ws: rs::WebSearchToolCall = serde_json::from_value(v).expect("web_search fixture");
+        ConversationItem::BackendToolCall(BackendToolCallItem {
+            kind: BackendToolKind::WebSearch(ws),
+        })
+    }
+
+    fn search_source_count(item: &ConversationItem) -> usize {
+        use xai_grok_sampling_types::{BackendToolKind, rs};
+        match item {
+            ConversationItem::BackendToolCall(call) => match &call.kind {
+                BackendToolKind::WebSearch(ws) => match &ws.action {
+                    rs::WebSearchToolCallAction::Search(s) => {
+                        s.sources.as_ref().map(|v| v.len()).unwrap_or(0)
+                    }
+                    _ => 0,
+                },
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn before_compact_subagent_stub_keeps_session_id() {
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            spawn_call("c1"),
+            subagent_report("c1", "01abc-child", 5_000),
+            ConversationItem::tool_result("c2", "last-live"),
+        ];
+        let n = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(n, 1);
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(
+                tr.content.as_ref(),
+                "[Subagent report omitted — too old; session 01abc-child]"
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[3] {
+            assert_eq!(tr.content.as_ref(), "last-live");
+        }
+    }
+
+    #[test]
+    fn before_compact_does_not_inflate_tiny_subagent() {
+        let tiny = "ok\nsubagent_id: tiny-id\n";
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            spawn_call("c1"),
+            ConversationItem::tool_result("c1", tiny),
+            ConversationItem::tool_result("c2", "last"),
+        ];
+        let n = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(n, 0, "stub is longer than the tiny report");
+        if let ConversationItem::ToolResult(tr) = &conv[2] {
+            assert_eq!(tr.content.as_ref(), tiny);
+        }
+    }
+
+    #[test]
+    fn before_compact_trims_old_web_search_sources_keeps_last() {
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            web_search_with_sources("ws1", 40),
+            web_search_with_sources("ws2", 40),
+            ConversationItem::tool_result("c1", "last"),
+        ];
+        assert_eq!(search_source_count(&conv[1]), 40);
+        let n = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert!(n >= 1);
+        assert_eq!(search_source_count(&conv[1]), 0, "old search URLs dropped");
+        assert_eq!(search_source_count(&conv[2]), 40, "last search kept");
+        if let ConversationItem::ToolResult(tr) = &conv[3] {
+            assert_eq!(tr.content.as_ref(), "last");
         }
     }
 }
