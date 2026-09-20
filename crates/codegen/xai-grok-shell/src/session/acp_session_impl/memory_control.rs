@@ -232,10 +232,13 @@ impl SessionActor {
                 return "Memory cannot be enabled because this session's pinned rollout controls disable it."
                     .to_owned();
             }
-            (
-                Some(MemoryDisabledReason::SessionToggle | MemoryDisabledReason::ConfigOptOut),
-                Some(storage),
-            ) => storage,
+            (Some(MemoryDisabledReason::ConfigOptOut), _) => {
+                return "Product memory cannot be enabled in Groxy. Session notes live in \
+                        `.index.md` and `.memory/` in the working directory. \
+                        `[memory] enabled = false` still applies; `[memory_v2]` stays off."
+                    .to_owned();
+            }
+            (Some(MemoryDisabledReason::SessionToggle), Some(storage)) => storage,
             _ => return "Memory cannot be enabled (not configured for this session).".to_owned(),
         };
         // The toggle is session-scoped; say so when the persistent default still says off.

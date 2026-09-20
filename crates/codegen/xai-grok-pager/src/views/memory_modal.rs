@@ -87,11 +87,11 @@ to repeat yourself."
         }
         Some(MemoryDisabledReason::ConfigOptOut) => {
             "\
-**Memory is off** (`[memory] enabled = false` in `config.toml`). Press **t** to turn it on for \
-this session.
+**Product memory is off** (`[memory] enabled = false` in `config.toml`). Groxy does not turn \
+it on from this session.
 
-The toggle lasts for this session only; new sessions follow `config.toml`. Set `enabled = true` \
-there (or remove the line) to keep memory on. Anything already remembered is kept on disk."
+Workspace notes live in **`.index.md`** and **`.memory/`** in the working directory. The \
+`/memory` browser is for grok-home product memory, which stays off here."
         }
         Some(MemoryDisabledReason::ProcessDisabled) => {
             "\
@@ -403,9 +403,7 @@ impl MemoryModalState {
         !self.memory_enabled
             && matches!(
                 self.disabled_reason,
-                None | Some(
-                    MemoryDisabledReason::SessionToggle | MemoryDisabledReason::ConfigOptOut
-                )
+                None | Some(MemoryDisabledReason::SessionToggle)
             )
     }
 
@@ -2807,18 +2805,19 @@ mod tests {
     }
 
     #[test]
-    fn config_opt_out_state_offers_session_toggle_and_names_the_config() {
+    fn config_opt_out_state_offers_no_toggle() {
         let mut state = MemoryModalState::new(Vec::new())
             .with_enabled(false, Some(MemoryDisabledReason::ConfigOptOut));
         let text = render_full(&mut state);
         assert!(text.contains("[memory] enabled = false"), "{text}");
-        assert!(text.contains("this session only"), "{text}");
-        assert!(state.can_enable());
+        assert!(text.contains(".index.md"), "{text}");
+        assert!(!text.contains("Press t to turn"), "{text}");
+        assert!(!state.can_enable());
         let labels: Vec<&str> = build_shortcuts(&state).iter().map(|s| s.label).collect();
-        assert_eq!(labels, vec!["t turn on", "^F fullscreen", "Esc close"]);
+        assert_eq!(labels, vec!["^F fullscreen", "Esc close"]);
         assert!(matches!(
             handle_memory_key(&mut state, &plain_key('t')),
-            InputOutcome::Action(Action::MemoryToggle { enabled: true })
+            InputOutcome::Unchanged
         ));
     }
 

@@ -237,8 +237,9 @@ impl SessionMemory {
             && self.v2_config.can_expose_memory()
     }
 
-    /// Why memory is off, or `None` while it is on. `/memory on` refuses unless this is
-    /// `SessionToggle` or `ConfigOptOut`; the `/memory` modal offers its turn-on hint under the same rule.
+    /// Why memory is off, or `None` while it is on. Groxy `/memory on` refuses unless
+    /// this is `SessionToggle` (mid-session off after it was on). `ConfigOptOut` is
+    /// not re-enableable: cwd `.index.md` / `.memory/` is the model contract.
     pub(crate) fn disabled_reason(
         &self,
     ) -> Option<crate::extensions::notification::MemoryDisabledReason> {
