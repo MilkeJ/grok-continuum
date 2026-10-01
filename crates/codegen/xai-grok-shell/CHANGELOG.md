@@ -2,6 +2,8 @@
 
 # 1.0.45 — 2026-09-29
 
+Groxy overlay on this dump (`SOURCE_REV` `559751fd`): Continuum prune-before-compact, cwd `.index.md` / `.memory/`, skip after reclaim (reseed from the pruned estimate), subagent stubs with a session id, older web_search URL dumps dropped. Stock v2 `<memory>` is not emitted. `/memory` `t` cannot turn product memory on when `[memory]` is config-off.
+
 ## Features
 
 - **Custom agents** from plugins or your config can now be chosen directly with spawn_subagent.
@@ -115,8 +117,6 @@
 
 # 1.0.38 — 2026-09-19
 
-Groxy overlay on this dump (`SOURCE_REV` `9bb727cc`): Continuum prune-before-compact, cwd `.index.md` / `.memory/`, skip after reclaim (reseed from pruned estimate), subagent stubs with session id, older web_search URL dumps dropped. Stock v2 `<memory>` prompt block is not emitted. `/memory` is stock TUI for grok-home notes, not Groxy cwd memory.
-
 ## Features
 
 - **Long agent replies** in prompt-suggestion transcripts are no longer cut off mid-sentence.
@@ -208,8 +208,6 @@ Groxy overlay on this dump (`SOURCE_REV` `9bb727cc`): Continuum prune-before-com
 
 
 # 1.0.32 — 2026-09-14
-
-Groxy overlay on this dump (`SOURCE_REV` `be7ce6e8`): Continuum prune-before-compact, cwd `.index.md` / `.memory/`, skip only after a real reclaim and not when the last tool exceeds remaining room. Skip reseeds from the pruned estimate (not last API total). Consumed subagent reports stub with a session id; older web_search backend calls drop URL dumps. Stock `[memory_v2]` prompt block is not emitted.
 
 ## Bug Fixes
 

@@ -2,7 +2,7 @@
 
 **Groxy** is the product name going forward for this unofficial experimental fork of [xai-org/grok-build](https://github.com/xai-org/grok-build). Apache-2.0, same as upstream. Issues and discussions on this repository are welcome. Unsolicited pull requests are not accepted, matching upstream.
 
-This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `9bb727ccdff0a793ee73bcde4e2e09cbef6b5387` (in-tree crate/changelog **1.0.38**). Groxy versions this tree as **1.0.38**. The 1.0.24 tester remains `grokc`; this tree installs as `groxy`. Not the same as stable `grok` 1.0.34.
+This tree is Continuum policy rebased onto public `xai-org/grok-build` `SOURCE_REV` `559751fdcec02d413e4c57c8832ab275e4f44980` (in-tree crate/changelog **1.0.45**). Groxy versions this tree as **1.0.45**. The 1.0.24 tester remains `grokc`; this tree installs as `groxy`. Shipping binaries may already be 1.0.46; that source is not in the public dump.
 
 When auto-compaction would fire, Continuum can prune tool output **first** and skip the summarizer if that reclaim leaves enough room. The goal is to keep a long turn coherent instead of rewriting it.
 
