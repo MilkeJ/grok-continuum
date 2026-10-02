@@ -179,8 +179,8 @@ fn memory_config_from_toml() {
             )
             .unwrap();
         let mem = MemoryConfig::resolve(false, false, &config, None);
-        assert!(mem.enabled);
-        assert_eq!(mem.mode, crate::config::MemoryMode::V2);
+        assert!(!mem.enabled);
+        assert_eq!(mem.mode, crate::config::MemoryMode::Legacy);
     });
 }
 #[test]
@@ -196,7 +196,7 @@ fn standalone_memory_mode_honors_remote_v2_enrollment() {
         };
         assert_eq!(
                 super::resolve_standalone_memory_mode(&config, Some(&remote)),
-                crate::config::MemoryMode::V2
+                crate::config::MemoryMode::Legacy
             );
     });
 }

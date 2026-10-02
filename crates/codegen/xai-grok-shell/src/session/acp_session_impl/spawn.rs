@@ -1941,6 +1941,7 @@ pub(crate) async fn spawn_session_actor(
             force_compact: force_compact.clone(),
             context_window_override,
             context_window_selection: context_window_selection.clone(),
+            catalog_model_id: std::cell::RefCell::new(Some(session_model_id.0.to_string())),
             count: std::sync::atomic::AtomicU64::new(0),
             auto_compact_suppressed: std::sync::atomic::AtomicU8::new(0),
             previous_model: std::cell::Cell::new(None),

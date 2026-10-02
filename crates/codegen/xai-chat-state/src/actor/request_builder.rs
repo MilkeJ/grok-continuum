@@ -215,7 +215,8 @@ pub(crate) fn prune_conversation(
 
 /// Compact-time prune: reclaim tool results **inside the live turn**, except
 /// the last tool result (it may not have been reasoned yet; dropping it
-/// makes the model re-fetch and loop).
+/// makes the model re-fetch and loop). The newest subagent report and the
+/// newest web search are kept even when a later tool of another kind exists.
 ///
 /// `keep_last_n_turns` does not apply here — that fence is what makes a
 /// mega-turn overflow. With `drop_consumed_tool_bodies`, every non-last
@@ -235,17 +236,34 @@ pub(crate) fn prune_conversation_before_compact(
     let last_tool_idx = conversation
         .iter()
         .rposition(|item| matches!(item, ConversationItem::ToolResult(_)));
-    let last_btc_idx = conversation
-        .iter()
-        .rposition(|item| matches!(item, ConversationItem::BackendToolCall(_)));
+    let last_subagent_idx = conversation.iter().rposition(|item| {
+        let ConversationItem::ToolResult(tool_result) = item else {
+            return false;
+        };
+        subagent_id_from_content(&tool_result.content).is_some()
+            || names
+                .get(tool_result.tool_call_id.as_str())
+                .is_some_and(|name| is_subagent_tool_name(name))
+    });
+    let last_web_search_idx = conversation.iter().rposition(|item| {
+        let ConversationItem::BackendToolCall(call) = item else {
+            return false;
+        };
+        matches!(
+            call.kind,
+            xai_grok_sampling_types::BackendToolKind::WebSearch(_)
+        )
+    });
 
     let mut pruned = 0usize;
     for i in 0..conversation.len() {
         match &mut conversation[i] {
-            ConversationItem::ToolResult(tool_result) if Some(i) != last_tool_idx => {
+            ConversationItem::ToolResult(tool_result)
+                if Some(i) != last_tool_idx && Some(i) != last_subagent_idx =>
+            {
                 let content_len = tool_result.content.chars().count();
-                let eligible = config.drop_consumed_tool_bodies
-                    || content_len > config.soft_trim_threshold;
+                let eligible =
+                    config.drop_consumed_tool_bodies || content_len > config.soft_trim_threshold;
                 if eligible
                     && hard_clear_tool_result(
                         tool_result,
@@ -255,7 +273,7 @@ pub(crate) fn prune_conversation_before_compact(
                     pruned += 1;
                 }
             }
-            ConversationItem::BackendToolCall(call) if Some(i) != last_btc_idx => {
+            ConversationItem::BackendToolCall(call) if Some(i) != last_web_search_idx => {
                 if trim_backend_tool_call(call) {
                     pruned += 1;
                 }
@@ -274,8 +292,7 @@ fn soft_trim_replacement_chars(config: &PruningConfig) -> usize {
 }
 
 fn should_soft_trim(content_len: usize, config: &PruningConfig) -> bool {
-    content_len > config.soft_trim_threshold
-        && content_len > soft_trim_replacement_chars(config)
+    content_len > config.soft_trim_threshold && content_len > soft_trim_replacement_chars(config)
 }
 
 fn tool_call_names(conversation: &[ConversationItem]) -> std::collections::HashMap<String, String> {
@@ -292,10 +309,7 @@ fn tool_call_names(conversation: &[ConversationItem]) -> std::collections::HashM
 }
 
 fn is_subagent_tool_name(name: &str) -> bool {
-    matches!(
-        name,
-        "spawn_subagent" | "task" | "Task" | "Agent"
-    )
+    matches!(name, "spawn_subagent" | "task" | "Task" | "Agent")
 }
 
 fn subagent_id_from_content(content: &str) -> Option<&str> {
@@ -560,7 +574,11 @@ mod tests {
             assert_eq!(tr.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
         }
         if let ConversationItem::ToolResult(tr) = &conv[2] {
-            assert_eq!(tr.content.as_ref(), "last", "last tool is kept even if small");
+            assert_eq!(
+                tr.content.as_ref(),
+                "last",
+                "last tool is kept even if small"
+            );
         }
     }
 
@@ -661,7 +679,10 @@ mod tests {
             ..Default::default()
         };
         let n = prune_conversation_before_compact(&mut conv, &config);
-        assert_eq!(n, 3, "compact-time prune clears every non-last tool that shrinks");
+        assert_eq!(
+            n, 3,
+            "compact-time prune clears every non-last tool that shrinks"
+        );
         if let ConversationItem::ToolResult(tr) = &conv[6] {
             assert_eq!(tr.content.len(), 5_000);
         }
@@ -753,7 +774,11 @@ mod tests {
         };
         prune_conversation(&mut conv, &config);
         if let ConversationItem::ToolResult(tr) = &conv[1] {
-            assert_eq!(tr.content.as_ref(), small, "stock aging leaves small bodies");
+            assert_eq!(
+                tr.content.as_ref(),
+                small,
+                "stock aging leaves small bodies"
+            );
         }
         if let ConversationItem::ToolResult(tr) = &conv[2] {
             assert!(
@@ -876,9 +901,11 @@ mod tests {
     }
 
     #[test]
-    fn before_compact_subagent_stub_keeps_session_id() {
+    fn before_compact_keeps_newest_subagent_and_stubs_an_older_one() {
         let mut conv = vec![
             ConversationItem::user("go"),
+            spawn_call("c0"),
+            subagent_report("c0", "01old-child", 5_000),
             spawn_call("c1"),
             subagent_report("c1", "01abc-child", 5_000),
             ConversationItem::tool_result("c2", "last-live"),
@@ -894,10 +921,17 @@ mod tests {
         if let ConversationItem::ToolResult(tr) = &conv[2] {
             assert_eq!(
                 tr.content.as_ref(),
-                "[Subagent report omitted — too old; session 01abc-child]"
+                "[Subagent report omitted — too old; session 01old-child]"
             );
         }
-        if let ConversationItem::ToolResult(tr) = &conv[3] {
+        if let ConversationItem::ToolResult(tr) = &conv[4] {
+            assert!(
+                tr.content.contains("01abc-child"),
+                "newest subagent report stays, got {}",
+                tr.content
+            );
+        }
+        if let ConversationItem::ToolResult(tr) = &conv[5] {
             assert_eq!(tr.content.as_ref(), "last-live");
         }
     }
@@ -946,5 +980,37 @@ mod tests {
         if let ConversationItem::ToolResult(tr) = &conv[3] {
             assert_eq!(tr.content.as_ref(), "last");
         }
+    }
+
+    #[test]
+    fn before_compact_keeps_last_web_search_after_a_later_backend_call() {
+        use xai_grok_sampling_types::{BackendToolCallItem, BackendToolKind, rs};
+        let later: rs::CustomToolCall = serde_json::from_value(serde_json::json!({
+            "id": "x1",
+            "call_id": "x1",
+            "status": "completed",
+            "name": "x_keyword_search",
+            "input": ""
+        }))
+        .expect("x search fixture");
+        let mut conv = vec![
+            ConversationItem::user("go"),
+            web_search_with_sources("ws1", 40),
+            ConversationItem::BackendToolCall(BackendToolCallItem {
+                kind: BackendToolKind::XSearch(later),
+            }),
+        ];
+        let _ = prune_conversation_before_compact(
+            &mut conv,
+            &PruningConfig {
+                drop_consumed_tool_bodies: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            search_source_count(&conv[1]),
+            40,
+            "a later non-search backend call must not strip the newest web search"
+        );
     }
 }

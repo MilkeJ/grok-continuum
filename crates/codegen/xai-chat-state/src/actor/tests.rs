@@ -4696,6 +4696,46 @@ async fn apply_pre_compact_prune_reseeds_below_last_api_total() {
 }
 
 #[tokio::test]
+async fn apply_pre_compact_prune_keeps_tokens_added_since_last_response() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (event_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let token = tokio_util::sync::CancellationToken::new();
+    let config = PruningConfig {
+        prune_before_compact: true,
+        drop_consumed_tool_bodies: true,
+        ..Default::default()
+    };
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config_with_window(500_000),
+        config,
+        Box::new(mock),
+        event_tx,
+        token,
+    );
+    handle.push_user_message(ConversationItem::user("mega"));
+    handle.increment_prompt_index();
+    handle.push_tool_result(ConversationItem::tool_result("c1", "old"));
+    let _ = handle.get_conversation_len().await;
+    handle.record_token_usage(80_000);
+    // Arrives after the API sample. The last tool is kept, so its tokens must
+    // still count after the reseed cap.
+    handle.push_tool_result(ConversationItem::tool_result("c2", "z".repeat(40_000)));
+    let _ = handle.get_conversation_len().await;
+
+    let outcome = handle.apply_pre_compact_prune().await;
+    assert!(
+        outcome.tokens_after > 80_000,
+        "post-response tool tokens must survive the reseed cap (got {})",
+        outcome.tokens_after
+    );
+}
+
+#[tokio::test]
 async fn apply_pre_compact_prune_runs_with_aging_keep_last_n_still_set() {
     use crate::actor::ChatStateActor;
     use crate::persistence::MockChatPersistence;
@@ -5572,8 +5612,7 @@ async fn drop_consumed_bodies_persists_and_does_not_restore_on_next_request() {
         other => panic!("expected tool result, got {other:?}"),
     };
     assert_eq!(
-        retained_old,
-        "[Tool result omitted — too old]",
+        retained_old, "[Tool result omitted — too old]",
         "drop_consumed_tool_bodies must persist into retained history"
     );
     let req_old = match &req1.items[1] {
@@ -5595,8 +5634,7 @@ async fn drop_consumed_bodies_persists_and_does_not_restore_on_next_request() {
         other => panic!("expected tool result, got {other:?}"),
     };
     assert_eq!(
-        still_old,
-        "[Tool result omitted — too old]",
+        still_old, "[Tool result omitted — too old]",
         "reseeding below 50% must not restore consumed bodies"
     );
     let req2_old = match &req2.items[1] {

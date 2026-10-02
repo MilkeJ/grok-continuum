@@ -639,6 +639,44 @@ impl ModelsManager {
         self.inner.cfg.read().prompt_suggest_model_pin.clone()
     }
 
+    /// Server scalar, server menu, and TOML pin for this catalog id. Exact key only.
+    pub(crate) fn context_window_policy(
+        &self,
+        catalog_id: &str,
+    ) -> Option<(
+        std::num::NonZeroU64,
+        Vec<std::num::NonZeroU64>,
+        Option<std::num::NonZeroU64>,
+    )> {
+        let catalog = self.inner.catalog.read();
+        let info = catalog.models.get(catalog_id)?.info();
+        let server = info.server_context_window.unwrap_or(info.context_window);
+        Some((
+            server,
+            info.context_windows.clone(),
+            info.toml_context_window,
+        ))
+    }
+
+    /// Remember a fresh `/models-v2` scalar and menu so the next turn uses the same offered set.
+    pub(crate) fn note_fresh_server_window(
+        &self,
+        catalog_id: &str,
+        server_scalar: std::num::NonZeroU64,
+        menu: &[std::num::NonZeroU64],
+    ) {
+        let mut catalog = self.inner.catalog.write();
+        let Some(entry) = catalog.models.get_mut(catalog_id) else {
+            return;
+        };
+        let pin = entry.info.toml_context_window;
+        entry.info.server_context_window = Some(server_scalar);
+        entry.info.context_windows = menu.to_vec();
+        entry.info.context_window =
+            crate::agent::config::choose_context_window(None, None, pin, server_scalar, menu)
+                .window;
+    }
+
     /// The catalog key `model_id` resolves to, as a config key or a routing slug.
     pub(crate) fn catalog_key(&self, model_id: &str) -> Option<acp::ModelId> {
         resolve_catalog_key(

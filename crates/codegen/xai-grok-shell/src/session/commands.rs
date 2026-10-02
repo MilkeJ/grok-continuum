@@ -369,8 +369,10 @@ pub struct SessionModelSwitch {
     pub auto_compact_threshold_percent: u8,
     pub system_prompt_label: String,
     pub context_window_selection: SwitchContextWindow,
-    /// The new model's default window and menu, from the entry the handler resolved.
+    /// The new model's server menu. Empty means a saved selection is still offered.
     pub supported_context_windows: Vec<std::num::NonZeroU64>,
+    /// Catalog key, not the wire slug on `sampling_config.model`.
+    pub catalog_model_id: String,
 }
 /// How a model switch resolves the session's context window selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

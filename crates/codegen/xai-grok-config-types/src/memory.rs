@@ -405,9 +405,7 @@ where
             match v {
                 0 => Ok(Some(false)),
                 1 => Ok(Some(true)),
-                other => Err(E::custom(format!(
-                    "value must be 0 or 1, got {other}"
-                ))),
+                other => Err(E::custom(format!("value must be 0 or 1, got {other}"))),
             }
         }
 
@@ -415,9 +413,7 @@ where
             match v {
                 0 => Ok(Some(false)),
                 1 => Ok(Some(true)),
-                other => Err(E::custom(format!(
-                    "value must be 0 or 1, got {other}"
-                ))),
+                other => Err(E::custom(format!("value must be 0 or 1, got {other}"))),
             }
         }
     }
@@ -749,25 +745,21 @@ impl MemoryConfig {
             .feature_flag(remote.and_then(|settings| settings.memory_enabled))
             .default(false)
             .resolve();
-        let v2_enabled = memory_v2
-            .enabled
-            .or_else(|| remote_v2.and_then(|settings| settings.enabled));
-        // A false CLI/env value disables both implementations, as does a local
-        // `[memory] enabled = false` unless the same TOML sets `[memory_v2] enabled = true`.
-        // A remote v2 gate alone never overrides a local opt-out.
+        // Remote `memory_v2.enabled` does not start the grok-home store.
+        let v2_enabled = memory_v2.enabled;
+        // A false CLI/env value disables both implementations. A local
+        // `[memory] enabled = false` does too, even when `[memory_v2] enabled = true`.
         let force_disabled = !legacy_enabled.value
             && matches!(
                 legacy_enabled.source,
                 crate::ConfigSource::Cli | crate::ConfigSource::Env
             );
         let globally_disabled = force_disabled
-            || (!legacy_enabled.value
-                && legacy_enabled.source == crate::ConfigSource::Config
-                && memory_v2.enabled != Some(true));
+            || (!legacy_enabled.value && legacy_enabled.source == crate::ConfigSource::Config);
         // A false v2 gate is not a global kill switch: it delegates to the
         // independent legacy waterfall. Local `[memory_v2]` has precedence
         // over the dedicated remote v2 settings.
-        let v2_selected = v2_enabled == Some(true);
+        let v2_selected = !globally_disabled && v2_enabled == Some(true);
         let enabled = !globally_disabled && (v2_selected || legacy_enabled.value);
         let mode = if v2_selected {
             MemoryMode::V2
@@ -1104,8 +1096,8 @@ mod tests {
     #[test]
     fn memory_v2_remote_gate_waterfall_is_exhaustive() {
         let cases = [
-            (Some(true), Some(false), true, MemoryMode::V2),
-            (Some(true), Some(true), true, MemoryMode::V2),
+            (Some(true), Some(false), false, MemoryMode::Legacy),
+            (Some(true), Some(true), true, MemoryMode::Legacy),
             (Some(false), Some(true), true, MemoryMode::Legacy),
             (Some(false), Some(false), false, MemoryMode::Legacy),
             (None, Some(true), true, MemoryMode::Legacy),
@@ -1304,8 +1296,8 @@ mod tests {
             toml::from_str("[memory]\nenabled = false\n[memory_v2]\nenabled = true").unwrap();
         let resolved = MemoryConfig::resolve(false, false, &config, None);
 
-        assert!(resolved.enabled);
-        assert_eq!(resolved.mode, MemoryMode::V2);
+        assert!(!resolved.enabled);
+        assert_eq!(resolved.mode, MemoryMode::Legacy);
     }
 
     #[test]
@@ -1326,7 +1318,7 @@ mod tests {
             !resolved.force_disabled,
             "a TOML opt-out is not a process-wide force-disable"
         );
-        assert_eq!(resolved.mode, MemoryMode::V2);
+        assert_eq!(resolved.mode, MemoryMode::Legacy);
     }
 
     #[test]
@@ -1343,8 +1335,8 @@ mod tests {
         };
         let resolved = MemoryConfig::resolve(false, false, &config, Some(&remote));
 
-        assert!(resolved.enabled);
-        assert_eq!(resolved.mode, MemoryMode::V2);
+        assert!(!resolved.enabled);
+        assert_eq!(resolved.mode, MemoryMode::Legacy);
     }
 
     #[test]
@@ -1364,8 +1356,8 @@ mod tests {
             Some(&remote),
         );
 
-        assert!(resolved.enabled);
-        assert_eq!(resolved.mode, MemoryMode::V2);
+        assert!(!resolved.enabled);
+        assert_eq!(resolved.mode, MemoryMode::Legacy);
     }
 
     #[test]
@@ -1568,8 +1560,10 @@ mod tests {
         let resolved = MemoryConfig::resolve(
             false,
             false,
-            &toml::from_str("[compaction.pruning]\nprune_before_compact = 1\nprune_threshold = 10\n")
-                .unwrap(),
+            &toml::from_str(
+                "[compaction.pruning]\nprune_before_compact = 1\nprune_threshold = 10\n",
+            )
+            .unwrap(),
             None,
         );
         assert!(resolved.pruning.prune_before_compact);

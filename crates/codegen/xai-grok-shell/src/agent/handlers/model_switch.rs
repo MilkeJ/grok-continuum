@@ -168,9 +168,7 @@ pub(crate) async fn apply(
         EffortTarget::ModelSwitch,
     );
     let applied_effort = model_sampling.reasoning_effort;
-    let supported_context_windows = std::iter::once(model.info().context_window)
-        .chain(model.info().context_windows.iter().copied())
-        .collect();
+    let supported_context_windows = model.info().context_windows.clone();
     let (new_threshold, system_prompt_label) = {
         let cfg = agent.cfg.borrow();
         (
@@ -237,6 +235,16 @@ pub(crate) async fn apply(
         false
     };
     let model_unchanged = previous_model_id == model_id.0;
+    if model_unchanged
+        && matches!(
+            context_window,
+            crate::agent::handlers::model_switch::SwitchContextWindow::Preserve
+        )
+    {
+        if let Some(live) = handle.chat_state_handle.get_sampling_config().await {
+            model_sampling.context_window = live.context_window.get();
+        }
+    }
     let (tx, rx) = oneshot::channel();
     let _ = handle.cmd_tx.send(SessionCommand::SetSessionModel {
         switch: SessionModelSwitch {
@@ -249,6 +257,7 @@ pub(crate) async fn apply(
             system_prompt_label,
             context_window_selection: context_window,
             supported_context_windows,
+            catalog_model_id: model_id.0.to_string(),
         },
         responds_to: tx,
     });

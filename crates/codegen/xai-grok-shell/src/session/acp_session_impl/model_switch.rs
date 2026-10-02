@@ -16,14 +16,32 @@ impl SessionActor {
             system_prompt_label,
             context_window_selection,
             supported_context_windows,
+            catalog_model_id,
         } = switch;
+        if !catalog_model_id.is_empty() {
+            *self.compaction.catalog_model_id.borrow_mut() = Some(catalog_model_id.clone());
+        }
         if let Some(current) = self.chat_state_handle.get_sampling_config().await
             && let Some(id) = current.conversation_group_id
         {
             sampling_config.conversation_group_id = Some(id);
         }
-        let model_id = acp::ModelId::new(sampling_config.model.clone());
-        let supported = |window: &std::num::NonZeroU64| supported_context_windows.contains(window);
+        let model_id = self.persisted_model_id(&sampling_config.model);
+        let fallback_scalar = std::num::NonZeroU64::new(sampling_config.context_window)
+            .unwrap_or_else(|| {
+                std::num::NonZeroU64::new(DEFAULT_CONTEXT_WINDOW)
+                    .expect("DEFAULT_CONTEXT_WINDOW is non-zero")
+            });
+        let policy = self
+            .models_manager
+            .context_window_policy(self.catalog_model_id(&sampling_config.model).as_str());
+        let (scalar, menu) = match &policy {
+            Some((server, menu, _)) => (*server, menu.clone()),
+            None => (fallback_scalar, supported_context_windows.clone()),
+        };
+        let offered = |window: &std::num::NonZeroU64| {
+            crate::agent::config::context_window_is_offered(*window, scalar, &menu)
+        };
         let selection = match context_window_selection {
             crate::session::SwitchContextWindow::Preserve => {
                 crate::session::handle::load_context_window_selection(
@@ -31,15 +49,23 @@ impl SessionActor {
                 )
             }
             crate::session::SwitchContextWindow::Set(selection) => {
-                let selection = selection.filter(supported);
-                self.compaction.context_window_selection.store(
-                    selection.map_or(0, std::num::NonZeroU64::get),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                selection
+                let kept = selection.filter(offered);
+                if kept.is_none() {
+                    self.clear_context_window_selection(
+                        &sampling_config.model,
+                        sampling_config.reasoning_effort,
+                    )
+                    .await;
+                } else {
+                    self.compaction.context_window_selection.store(
+                        kept.map_or(0, std::num::NonZeroU64::get),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                kept
             }
         };
-        if let Some(window) = selection.filter(supported) {
+        if let Some(window) = selection.filter(offered) {
             sampling_config.context_window = window.get();
         }
         let new_context_window = self.compaction.context_window_override.unwrap_or_else(|| {
@@ -257,7 +283,7 @@ impl SessionActor {
             cfg.model = routed;
         }
         cfg.reasoning_effort = Some(effort);
-        let model_id = acp::ModelId::new(cfg.model.clone());
+        let model_id = self.persisted_model_id(&cfg.model);
         self.chat_state_handle.update_sampling_config(cfg);
         let agent_name = self.agent.borrow().definition().name.clone();
         let _ = self

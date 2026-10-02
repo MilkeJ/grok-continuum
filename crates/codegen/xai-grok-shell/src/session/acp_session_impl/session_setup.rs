@@ -414,17 +414,24 @@ impl SessionActor {
         let middleware_client =
             crate::http::with_auth_retry(crate::http::shared_client(), provider);
         let url = format!("{}/models-v2", base_url);
-        let parse_models_response =
-            |json: serde_json::Value| -> Option<(std::num::NonZeroU64, Option<u32>)> {
-                let data = json.get("data")?.as_array()?;
-                for entry in data {
-                    let parsed = crate::remote::client::parse_remote_model_value(entry, base_url)?;
-                    if parsed.model == *current_model {
-                        return Some((parsed.context_window, parsed.max_completion_tokens));
-                    }
+        let parse_models_response = |json: serde_json::Value| -> Option<(
+            std::num::NonZeroU64,
+            Vec<std::num::NonZeroU64>,
+            Option<u32>,
+        )> {
+            let data = json.get("data")?.as_array()?;
+            for entry in data {
+                let parsed = crate::remote::client::parse_remote_model_value(entry, base_url)?;
+                if parsed.model == *current_model {
+                    return Some((
+                        parsed.context_window,
+                        parsed.context_windows,
+                        parsed.max_completion_tokens,
+                    ));
                 }
-                None
-            };
+            }
+            None
+        };
         #[allow(unused_mut)]
         let mut request = middleware_client
             .get(&url)
@@ -472,37 +479,64 @@ impl SessionActor {
                 .ok()
                 .and_then(parse_models_response)
         };
-        let Some((new_context_window, new_max_completion_tokens)) = result else {
+        let Some((remote_scalar, remote_menu, new_max_completion_tokens)) = result else {
             tracing::debug!("Model metadata refresh: no update or fetch failed");
             return;
         };
+        let Some(fresh) = self.chat_state_handle.get_sampling_config().await else {
+            return;
+        };
+        if fresh.model != *current_model {
+            tracing::debug!("Idle refresh dropped: model changed during fetch");
+            return;
+        }
+        let catalog_id = self.catalog_model_id(current_model);
+        let pin = self
+            .models_manager
+            .context_window_policy(&catalog_id)
+            .and_then(|(_, _, pin)| pin);
+        let selection = crate::session::handle::load_context_window_selection(
+            &self.compaction.context_window_selection,
+        );
+        let choice = crate::agent::config::choose_context_window(
+            self.compaction.context_window_override,
+            selection,
+            pin,
+            remote_scalar,
+            &remote_menu,
+        );
+        self.models_manager
+            .note_fresh_server_window(&catalog_id, remote_scalar, &remote_menu);
+        if choice.clear_selection {
+            self.clear_context_window_selection(&fresh.model, fresh.reasoning_effort)
+                .await;
+        }
+        let mut updated = fresh;
         let mut config_changed = false;
-        let mut updated_config = current_config.clone();
-        if current_config.context_window != new_context_window
-            && !self.is_context_window_fixed(current_config.context_window)
+        if self.compaction.context_window_override.is_none()
+            && updated.context_window != choice.window
         {
             tracing::info!(
-                old_context_window = current_config.context_window.get(),
-                new_context_window = new_context_window.get(),
+                old_context_window = updated.context_window.get(),
+                new_context_window = choice.window.get(),
                 "Context window updated on session resume"
             );
-            updated_config.context_window = new_context_window;
+            updated.context_window = choice.window;
             config_changed = true;
         }
         if let Some(new_mct) = new_max_completion_tokens
-            && current_config.max_completion_tokens != Some(new_mct)
+            && updated.max_completion_tokens != Some(new_mct)
         {
             tracing::info!(
-                old_max_completion_tokens = current_config.max_completion_tokens,
+                old_max_completion_tokens = updated.max_completion_tokens,
                 new_max_completion_tokens = new_mct,
                 "Max completion tokens updated on session resume"
             );
-            updated_config.max_completion_tokens = Some(new_mct);
+            updated.max_completion_tokens = Some(new_mct);
             config_changed = true;
         }
         if config_changed {
-            self.chat_state_handle
-                .update_sampling_config(updated_config);
+            self.chat_state_handle.update_sampling_config(updated);
         }
     }
     /// Update cached sampling config if model metadata changed (from response headers).
@@ -563,29 +597,94 @@ impl SessionActor {
         self.chat_state_handle
             .update_sampling_config(updated_config);
     }
-    /// Uses a kept selection once the catalog lists it, as after a resume without a catalog.
+    /// Puts the sampler on the chosen window before a compact check.
+    /// A resumed session may still be holding the cheap catalog default from an older process.
     pub(super) async fn apply_supported_context_window_selection(&self) {
-        let Some(selection) = crate::session::handle::load_context_window_selection(
-            &self.compaction.context_window_selection,
-        ) else {
-            return;
-        };
         let Some(cfg) = self.chat_state_handle.get_sampling_config().await else {
             return;
         };
-        if cfg.context_window == selection
-            || self.compaction.context_window_override.is_some()
-            || !self
-                .models_manager
-                .model_supports_context_window(&cfg.model, selection)
+        let catalog_id = self.catalog_model_id(&cfg.model);
+        let Some((server_window, menu, pin)) =
+            self.models_manager.context_window_policy(&catalog_id)
+        else {
+            return;
+        };
+        let selection = crate::session::handle::load_context_window_selection(
+            &self.compaction.context_window_selection,
+        );
+        let choice = crate::agent::config::choose_context_window(
+            self.compaction.context_window_override,
+            selection,
+            pin,
+            server_window,
+            &menu,
+        );
+        if choice.clear_selection {
+            self.clear_context_window_selection(&cfg.model, cfg.reasoning_effort)
+                .await;
+        }
+        if self.compaction.context_window_override.is_some() || cfg.context_window == choice.window
         {
             return;
         }
         self.chat_state_handle
             .update_sampling_config(xai_grok_sampling_types::SamplingConfig {
-                context_window: selection,
+                context_window: choice.window,
                 ..cfg
             });
+    }
+
+    pub(super) fn catalog_model_id(&self, wire_model: &str) -> String {
+        self.compaction
+            .catalog_model_id
+            .borrow()
+            .clone()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| wire_model.to_owned())
+    }
+
+    /// Id written to the session summary. The stored catalog key wins. With no
+    /// stored key, map a wire slug that is not itself a catalog key.
+    pub(super) fn persisted_model_id(&self, wire_model: &str) -> acp::ModelId {
+        if let Some(id) = self
+            .compaction
+            .catalog_model_id
+            .borrow()
+            .clone()
+            .filter(|id| !id.is_empty())
+        {
+            return acp::ModelId::new(id);
+        }
+        self.models_manager
+            .catalog_key(wire_model)
+            .unwrap_or_else(|| acp::ModelId::new(wire_model))
+    }
+
+    pub(super) async fn clear_context_window_selection(
+        &self,
+        model: &str,
+        reasoning_effort: Option<xai_grok_sampling_types::ReasoningEffort>,
+    ) {
+        self.compaction
+            .context_window_selection
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        let model_id = self.persisted_model_id(model);
+        let agent_name = self.agent.borrow().definition().name.clone();
+        let _ = self.notifications.persistence_tx.send(
+            crate::session::persistence::PersistenceMsg::CurrentModel {
+                model_id: model_id.clone(),
+                agent: crate::session::persistence::PersistedAgent::Named(agent_name),
+                reasoning_effort: None,
+                context_window: Some(None),
+            },
+        );
+        self.send_xai_notification_transient(
+            crate::extensions::notification::SessionUpdate::model_changed(
+                model_id.0.to_string(),
+                reasoning_effort.map(|effort| effort.to_string()),
+                None,
+            ),
+        );
     }
     /// True when the debug override or the selection in use set `current`.
     pub(super) fn is_context_window_fixed(&self, current: std::num::NonZeroU64) -> bool {

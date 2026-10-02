@@ -7849,7 +7849,7 @@ fn choices_mark_the_window_explicit_and_donate_to_slug_siblings() {
     assert_eq!(sibling.info.context_windows, choices);
 }
 #[test]
-fn scalar_override_keeps_the_inherited_choices() {
+fn toml_pin_omitted_by_server_menu_keeps_the_server_window() {
     let dm = crate::models::default_model();
     let raw_config: toml::Value = toml::from_str(&format!(
         r#"
@@ -7868,10 +7868,133 @@ fn scalar_override_keeps_the_inherited_choices() {
     prefetched.insert(dm.to_owned(), entry);
     let resolved = resolve_model_list(&cfg, Some(prefetched));
     let model = resolved.get(dm).expect("model must exist");
-    assert_eq!(model.info.context_window.get(), 300_000);
+    assert_eq!(model.info.context_window.get(), DEFAULT_CONTEXT_WINDOW);
+    assert_eq!(
+        model.info.toml_context_window.map(|w| w.get()),
+        Some(300_000)
+    );
     let windows: Vec<u64> = model.info.context_windows.iter().map(|w| w.get()).collect();
-    assert_eq!(windows, [300_000, DEFAULT_CONTEXT_WINDOW, 500_000]);
+    assert_eq!(windows, [DEFAULT_CONTEXT_WINDOW, 500_000]);
 }
+#[test]
+fn toml_pin_listed_in_the_server_menu_becomes_the_window() {
+    let dm = crate::models::default_model();
+    let raw_config: toml::Value = toml::from_str(&format!(
+        r#"
+            [model."{dm}"]
+            context_window = 500000
+            "#
+    ))
+    .unwrap();
+    let cfg = Config::new_from_toml_cfg(&raw_config).expect("config should parse");
+    let mut entry = prefetch_model_entry(dm, DEFAULT_CONTEXT_WINDOW, ApiBackend::default());
+    entry.info.context_windows = vec![
+        NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).unwrap(),
+        NonZeroU64::new(500_000).unwrap(),
+    ];
+    let mut prefetched = IndexMap::new();
+    prefetched.insert(dm.to_owned(), entry);
+    let resolved = resolve_model_list(&cfg, Some(prefetched));
+    let model = resolved.get(dm).expect("model must exist");
+    assert_eq!(model.info.context_window.get(), 500_000);
+    assert_eq!(
+        model.info.server_context_window.map(|w| w.get()),
+        Some(DEFAULT_CONTEXT_WINDOW)
+    );
+}
+#[test]
+fn named_server_default_does_not_inherit_the_hardcoded_window() {
+    let cfg = Config::default();
+    let dm = crate::models::default_model();
+    let mut entry = prefetch_model_entry(dm, DEFAULT_CONTEXT_WINDOW, ApiBackend::default());
+    entry.info.context_window_named = true;
+    let mut prefetched = IndexMap::new();
+    prefetched.insert(dm.to_owned(), entry);
+    let resolved = resolve_model_list(&cfg, Some(prefetched));
+    let entry = resolved.get(dm).expect("model must exist");
+    assert_eq!(entry.info.context_window.get(), DEFAULT_CONTEXT_WINDOW);
+}
+#[test]
+fn toml_pin_at_fallback_does_not_donate_or_inherit() {
+    let dm = crate::models::default_model();
+    let rich = {
+        let mut entry = prefetch_model_entry(dm, 500_000, ApiBackend::Responses);
+        entry.info.context_window_named = true;
+        entry.info.context_windows = vec![
+            NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).unwrap(),
+            NonZeroU64::new(500_000).unwrap(),
+        ];
+        entry
+    };
+    let alias_key = format!("{dm}-alias");
+    let alias = {
+        let mut entry = prefetch_model_entry(dm, DEFAULT_CONTEXT_WINDOW, ApiBackend::default());
+        entry.info.context_windows = vec![
+            NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).unwrap(),
+            NonZeroU64::new(500_000).unwrap(),
+        ];
+        entry
+    };
+    let plain = prefetch_model_entry(dm, DEFAULT_CONTEXT_WINDOW, ApiBackend::default());
+    let mut prefetched = IndexMap::new();
+    prefetched.insert(dm.to_owned(), rich);
+    prefetched.insert(alias_key.clone(), alias);
+    prefetched.insert(format!("{dm}-plain"), plain);
+    let raw_config: toml::Value = toml::from_str(&format!(
+        r#"
+            [model."{alias_key}"]
+            context_window = {DEFAULT_CONTEXT_WINDOW}
+            "#
+    ))
+    .unwrap();
+    let cfg = Config::new_from_toml_cfg(&raw_config).expect("config should parse");
+    let resolved = resolve_model_list(&cfg, Some(prefetched));
+    let pin = resolved.get(&alias_key).expect("pin");
+    assert!(pin.info.user_pinned_context_window);
+    assert_eq!(pin.info.context_window.get(), DEFAULT_CONTEXT_WINDOW);
+    let plain = resolved.get(&format!("{dm}-plain")).expect("plain");
+    assert_eq!(plain.info.context_window.get(), 500_000);
+    assert_eq!(plain.info.api_backend, ApiBackend::Responses);
+}
+
+#[test]
+fn named_fallback_window_does_not_inherit() {
+    let dm = crate::models::default_model();
+    let mut named = prefetch_model_entry(dm, DEFAULT_CONTEXT_WINDOW, ApiBackend::default());
+    named.info.context_window_named = true;
+    let donor = {
+        let mut entry = prefetch_model_entry(dm, 500_000, ApiBackend::default());
+        entry.info.context_window_named = true;
+        entry
+    };
+    let mut prefetched = IndexMap::new();
+    prefetched.insert(format!("{dm}-named"), named);
+    prefetched.insert(dm.to_owned(), donor);
+    let resolved = resolve_model_list(&Config::default(), Some(prefetched));
+    let named = resolved.get(&format!("{dm}-named")).expect("named");
+    assert_eq!(named.info.context_window.get(), DEFAULT_CONTEXT_WINDOW);
+}
+
+#[test]
+fn choose_context_window_keeps_pin_and_selection_when_menu_is_empty() {
+    let pin = NonZeroU64::new(500_000).unwrap();
+    let cheap = NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).unwrap();
+    let kept = choose_context_window(None, None, Some(pin), cheap, &[]);
+    assert_eq!(kept.window, pin);
+    assert!(!kept.clear_selection);
+    let selected = choose_context_window(None, Some(pin), None, cheap, &[]);
+    assert_eq!(selected.window, pin);
+    assert!(!selected.clear_selection);
+    let menu = vec![cheap];
+    let withdrawn = choose_context_window(None, Some(pin), Some(pin), cheap, &menu);
+    assert_eq!(withdrawn.window, cheap);
+    assert!(withdrawn.clear_selection);
+    let debug = NonZeroU64::new(128_000).unwrap();
+    let untouched = choose_context_window(Some(debug), Some(pin), Some(pin), cheap, &menu);
+    assert_eq!(untouched.window, debug);
+    assert!(!untouched.clear_selection);
+}
+
 #[test]
 fn resolve_model_list_does_not_override_explicitly_set_context_window() {
     let cfg = Config::default();

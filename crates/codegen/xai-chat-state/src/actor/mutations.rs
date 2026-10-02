@@ -406,13 +406,10 @@ impl ChatStateActor {
     /// Compact-time prune of live history. Reclaims non-last tool results
     /// (any size that would shrink) into retained history and reports whether
     /// the caller can skip the summarizer. `applied` is true only when at
-    /// least one body was rewritten. Provider `total_tokens` stays on the last
-    /// API total (the estimate/reseed ratio cancels); restoration is prevented
-    /// by the placeholders, not by a new token series.
+    /// least one body was rewritten. The reseed keeps tokens added since the
+    /// last API response, so skip cannot treat an overflowing tool result as headroom.
     pub(super) fn apply_pre_compact_prune(&mut self) -> crate::types::PreCompactPruneOutcome {
-        use super::request_builder::{
-            last_tool_result_tokens, prune_conversation_before_compact,
-        };
+        use super::request_builder::{last_tool_result_tokens, prune_conversation_before_compact};
 
         let tokens_before = self
             .state
@@ -431,17 +428,23 @@ impl ChatStateActor {
 
         let last_tool_tokens = last_tool_result_tokens(&self.state.conversation);
         let pruning_config = self.pruning_config.clone();
-        let (pruned_count, _) =
-            self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
+        let (pruned_count, _) = self
+            .rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
                 prune_conversation_before_compact(conversation, &pruning_config)
             });
 
         let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
+        // Tools added after the last API response are in `estimated_tokens_since_model`.
+        // Capping at the API total alone drops them, and skip then sees fake headroom.
+        let cap = self
+            .state
+            .total_tokens
+            .saturating_add(self.state.estimated_tokens_since_model);
         self.state.estimated_tokens_since_model = 0;
         // Reseed *before* replacing `estimate_at_last_response`. The other
         // order makes ratio = API_total / new_estimate, so tokens_after stays
         // on the last API total and skip never sees reclaim.
-        self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        self.state.total_tokens = self.reseed_total_tokens_capped(base_estimate, cap);
         self.state.estimate_at_last_response = base_estimate;
         let tokens_after = self
             .state
@@ -471,24 +474,26 @@ impl ChatStateActor {
     /// Persist aging prune into retained history when `drop_consumed_tool_bodies`
     /// is on. Clone-only aging is what made the 50% gate flip and restore
     /// blobs; writing placeholders into retained history is what keeps them
-    /// gone. The `total_tokens` reseed from the pruned estimate is a no-op
-    /// (ratio cancels against the last API total).
+    /// gone. The reseed keeps tokens added since the last API response in the cap.
     pub(super) fn persist_aging_prune(&mut self) {
         if !self.pruning_config.enabled || !self.pruning_config.drop_consumed_tool_bodies {
             return;
         }
         let pruning_config = self.pruning_config.clone();
-        let (cleared, _) =
-            self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
-                super::request_builder::prune_conversation(conversation, &pruning_config)
-            });
+        let (cleared, _) = self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
+            super::request_builder::prune_conversation(conversation, &pruning_config)
+        });
         if cleared == 0 {
             return;
         }
-        let tokens_before = self.state.total_tokens;
+        let tokens_before = self
+            .state
+            .total_tokens
+            .saturating_add(self.state.estimated_tokens_since_model);
         let base_estimate = super::state::estimate_conversation_tokens(&self.state.conversation);
+        let cap = tokens_before;
         self.state.estimated_tokens_since_model = 0;
-        self.state.total_tokens = self.reseed_total_tokens(base_estimate);
+        self.state.total_tokens = self.reseed_total_tokens_capped(base_estimate, cap);
         self.state.estimate_at_last_response = base_estimate;
         tracing::info!(
             cleared,
@@ -608,8 +613,14 @@ impl ChatStateActor {
     }
 
     /// Reseed `total_tokens` after a conversation rewrite.
-    /// Scales `base_estimate` by the provider-confirmed ratio, capped at the pre-rewrite total.
+    /// Scales `base_estimate` by the provider-confirmed ratio, capped at the last API total.
     pub(super) fn reseed_total_tokens(&self, base_estimate: u64) -> u64 {
+        self.reseed_total_tokens_capped(base_estimate, self.state.total_tokens)
+    }
+
+    /// Same scale as [`Self::reseed_total_tokens`]. `cap` is the last API total
+    /// plus tokens added since that response, so those tokens survive the cap.
+    pub(super) fn reseed_total_tokens_capped(&self, base_estimate: u64, cap: u64) -> u64 {
         let pre_replace_total = self.state.total_tokens;
         let mut estimated_tokens =
             if pre_replace_total > 0 && self.state.estimate_at_last_response > 0 {
@@ -620,8 +631,8 @@ impl ChatStateActor {
             };
         // Over-counting fires premature compaction; an under-count self-heals
         // on the next model response.
-        if pre_replace_total > 0 {
-            estimated_tokens = estimated_tokens.min(pre_replace_total);
+        if cap > 0 {
+            estimated_tokens = estimated_tokens.min(cap);
         }
         estimated_tokens
     }

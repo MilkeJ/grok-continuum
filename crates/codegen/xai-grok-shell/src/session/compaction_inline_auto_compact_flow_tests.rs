@@ -937,6 +937,7 @@ async fn family_switch_compacts_lossy_with_new_model() {
                     system_prompt_label: xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_owned(),
                     context_window_selection: SwitchContextWindow::Set(None),
                     supported_context_windows: Vec::new(),
+                    catalog_model_id: String::new(),
                 })
                 .await
                 .expect("compact failure is log-only; the switch must succeed");

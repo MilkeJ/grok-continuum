@@ -41,6 +41,7 @@ async fn model_switch_relabels_live_agent_and_system_head() {
                     system_prompt_label: SWITCH_TARGET_LABEL.to_owned(),
                     context_window_selection: SwitchContextWindow::Set(None),
                     supported_context_windows: Vec::new(),
+                    catalog_model_id: String::new(),
                 })
                 .await
                 .expect("model switch succeeds");

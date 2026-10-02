@@ -633,6 +633,7 @@ async fn preserve_switch_applies_the_live_selection_while_supported() {
                         system_prompt_label: xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_owned(),
                         context_window_selection: crate::session::SwitchContextWindow::Preserve,
                         supported_context_windows: supported,
+                        catalog_model_id: String::new(),
                     })
                     .await
                     .expect("model switch succeeds");

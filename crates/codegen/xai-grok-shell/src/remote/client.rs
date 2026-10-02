@@ -634,6 +634,7 @@ pub(crate) fn parse_remote_model_value(
         Some(window) => Some(std::num::NonZeroU64::new(window)?),
         None => None,
     };
+    let context_window_named = scalar.is_some();
     let (context_window, context_windows) =
         crate::agent::config::context_window_choices(scalar, &listed).or_else(|| {
             std::num::NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).map(|w| (w, Vec::new()))
@@ -694,6 +695,7 @@ pub(crate) fn parse_remote_model_value(
         env_key: get_env_keys(obj, "envKey").or_else(|| get_env_keys(obj, "env_key")),
         api_backend,
         context_window,
+        context_window_named,
         context_windows,
         max_request_bytes: get_u64(obj, "maxRequestBytes")
             .or_else(|| get_u64(obj, "max_request_bytes"))

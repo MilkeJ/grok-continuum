@@ -129,8 +129,8 @@ async fn memory_reapply_updates_future_spawn_contexts_only() {
             .memory_config
             .as_ref()
             .map(|config| (config.enabled, config.mode)),
-        Some((true, MemoryMode::V2)),
-        "a remote memory-v2 gate must reach contexts built after settings apply"
+        Some((false, MemoryMode::Legacy)),
+        "a remote memory-v2 gate does not turn spawn memory on"
     );
     assert_eq!(
         future_spawn

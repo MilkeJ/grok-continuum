@@ -1673,11 +1673,8 @@ impl SessionActor {
             .context_window_selection
             .store(0, std::sync::atomic::Ordering::Relaxed);
 
-        // The summary and clients key models by catalog id, not by the routing slug `cfg.model` may hold
-        let model_id = self
-            .models_manager
-            .catalog_key(&cfg.model)
-            .unwrap_or_else(|| acp::ModelId::new(cfg.model.clone()));
+        // The summary keys models by catalog id. A stored catalog key beats the wire slug.
+        let model_id = self.persisted_model_id(&cfg.model);
         let agent_name = self.agent.borrow().definition().name.clone();
         let _ = self
             .notifications

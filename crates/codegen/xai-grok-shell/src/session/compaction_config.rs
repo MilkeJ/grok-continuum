@@ -168,6 +168,8 @@ pub(crate) struct CompactionConfig {
     pub context_window_override: Option<std::num::NonZeroU64>,
     /// Shared with `SessionHandle::context_window_selection`.
     pub context_window_selection: Arc<AtomicU64>,
+    /// Catalog key for the session's model. Not the wire slug stored on the sampler.
+    pub catalog_model_id: std::cell::RefCell<Option<String>>,
     pub count: AtomicU64,
     /// Set at turn end; consumed at next turn start for model-switch compaction.
     /// `Cell` because `SessionActor` is `!Send`.

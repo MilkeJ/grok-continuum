@@ -145,6 +145,66 @@ pub(crate) fn context_window_choices(
     }
     Some((default, choices))
 }
+
+/// Empty menu: the value is still offered. A non-empty menu offers the scalar or a listed entry.
+pub(crate) fn context_window_is_offered(
+    window: NonZeroU64,
+    scalar: NonZeroU64,
+    menu: &[NonZeroU64],
+) -> bool {
+    menu.is_empty() || window == scalar || menu.contains(&window)
+}
+
+/// Debug override, then an offered session selection, then an offered TOML pin, then the catalog default.
+/// One decision for idle refresh and for restoring a saved selection. `clear_selection` is true only
+/// when a selection was present and the menu does not offer it. Debug never clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContextWindowChoice {
+    pub window: NonZeroU64,
+    pub clear_selection: bool,
+}
+
+pub(crate) fn choose_context_window(
+    debug_override: Option<NonZeroU64>,
+    selection: Option<NonZeroU64>,
+    toml_pin: Option<NonZeroU64>,
+    catalog_default: NonZeroU64,
+    menu: &[NonZeroU64],
+) -> ContextWindowChoice {
+    if let Some(window) = debug_override {
+        return ContextWindowChoice {
+            window,
+            clear_selection: false,
+        };
+    }
+    if let Some(selection) = selection {
+        if context_window_is_offered(selection, catalog_default, menu) {
+            return ContextWindowChoice {
+                window: selection,
+                clear_selection: false,
+            };
+        }
+        return ContextWindowChoice {
+            window: offered_pin_or_default(toml_pin, catalog_default, menu),
+            clear_selection: true,
+        };
+    }
+    ContextWindowChoice {
+        window: offered_pin_or_default(toml_pin, catalog_default, menu),
+        clear_selection: false,
+    }
+}
+
+fn offered_pin_or_default(
+    pin: Option<NonZeroU64>,
+    catalog_default: NonZeroU64,
+    menu: &[NonZeroU64],
+) -> NonZeroU64 {
+    match pin {
+        Some(pin) if context_window_is_offered(pin, catalog_default, menu) => pin,
+        _ => catalog_default,
+    }
+}
 /// Trace upload methods on [`EndpointsConfig`].
 /// They are a trait because they need the upload types in this crate.
 pub trait TraceUploadEndpoints {
@@ -2847,9 +2907,9 @@ pub(crate) fn resolve_model_list(
         for (key, entry) in prefetched.iter_mut() {
             let donor = resolved.get(key);
             if let Some(donor) = donor {
-                if !has_explicit_context_window(&entry.info, default_cw)
-                    && has_explicit_context_window(&donor.info, default_cw)
-                {
+                let omitted = !entry.info.context_window_named
+                    && !has_explicit_context_window(&entry.info, default_cw);
+                if omitted && has_explicit_context_window(&donor.info, default_cw) {
                     tracing::debug!(
                         model_key = %key,
                         model = %entry.info.model,
@@ -2958,7 +3018,10 @@ pub(crate) fn resolve_model_list(
             (std::num::NonZeroU64, Vec<std::num::NonZeroU64>, ApiBackend),
         > = resolved
             .values()
-            .filter(|e| has_explicit_context_window(&e.info, default_cw))
+            .filter(|e| {
+                !e.info.user_pinned_context_window
+                    && has_explicit_context_window(&e.info, default_cw)
+            })
             .map(|e| {
                 (
                     e.info.model.clone(),
@@ -2992,7 +3055,10 @@ pub(crate) fn resolve_model_list(
         }
         for (key, entry) in resolved.iter_mut() {
             if let Some((donor_cw, donor_choices, donor_backend)) = donors.get(&entry.info.model) {
-                if !has_explicit_context_window(&entry.info, default_cw) {
+                let omitted = !entry.info.user_pinned_context_window
+                    && !entry.info.context_window_named
+                    && !has_explicit_context_window(&entry.info, default_cw);
+                if omitted {
                     tracing::debug!(
                         model = %entry.info.model,
                         from = default_cw,
@@ -3231,6 +3297,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 description: m.description,
                 notice: m.notice.and_then(ModelNotice::normalized),
                 context_window,
+                context_window_named: m.context_window.is_some(),
                 context_windows,
                 max_request_bytes: None,
                 auto_compact_threshold_percent: m.auto_compact_threshold_percent,
@@ -3333,6 +3400,10 @@ pub struct ModelEntryConfig {
     /// Used for auto-compact threshold calculations.
     /// Required: BYOK users must explicitly set this in config.toml.
     pub context_window: NonZeroU64,
+    /// The payload or TOML named `context_window`. False when the parser substituted the omit fallback.
+    /// This is not a donor grant.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub context_window_named: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_windows: Vec<NonZeroU64>,
     /// Provider request-body cap in bytes; unset resolves to the `api_backend` default (30 MB for `messages`, else 50 MiB).
@@ -3428,6 +3499,7 @@ impl Default for ModelEntryConfig {
             variants: Vec::new(),
             extra_headers: IndexMap::new(),
             context_window: NonZeroU64::MIN,
+            context_window_named: false,
             context_windows: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
@@ -3574,19 +3646,36 @@ impl ConfigModelOverride {
             entry.info.env_http_headers = self.env_http_headers.clone();
         }
         let scalar = self.context_window.and_then(NonZeroU64::new);
-        let windows = match self
+        if let Some(pin) = scalar {
+            let server_window = entry.info.context_window;
+            let server_menu = entry.info.context_windows.clone();
+            entry.info.server_context_window = Some(server_window);
+            entry.info.toml_context_window = Some(pin);
+            entry.info.user_pinned_context_window = true;
+            entry.info.context_window_named = true;
+            if let Some(listed) = self
+                .context_windows
+                .as_deref()
+                .filter(|listed| !listed.is_empty())
+            {
+                if let Some((cw, choices)) = context_window_choices(Some(pin), listed) {
+                    entry.info.context_window = cw;
+                    entry.info.context_windows = choices;
+                }
+            } else {
+                entry.info.context_window =
+                    choose_context_window(None, None, Some(pin), server_window, &server_menu)
+                        .window;
+            }
+        } else if let Some(listed) = self
             .context_windows
             .as_deref()
             .filter(|listed| !listed.is_empty())
         {
-            Some(listed) => context_window_choices(scalar, listed),
-            None => {
-                scalar.and_then(|cw| context_window_choices(Some(cw), &entry.info.context_windows))
+            if let Some((cw, choices)) = context_window_choices(None, listed) {
+                entry.info.context_window = cw;
+                entry.info.context_windows = choices;
             }
-        };
-        if let Some((cw, choices)) = windows {
-            entry.info.context_window = cw;
-            entry.info.context_windows = choices;
         }
         if self.max_request_bytes.is_some() {
             entry.info.max_request_bytes = self.max_request_bytes;
@@ -3699,6 +3788,18 @@ pub struct ModelInfo {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub env_http_headers: IndexMap<String, String>,
     pub context_window: NonZeroU64,
+    /// True when a TOML `[model.*].context_window` set this row. A pin does not donate and does not inherit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user_pinned_context_window: bool,
+    /// Catalog scalar from before that pin. `None` means `context_window` is already the catalog scalar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_context_window: Option<NonZeroU64>,
+    /// The TOML scalar, including when the server menu does not offer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toml_context_window: Option<NonZeroU64>,
+    /// True when the scalar was present in the payload or TOML. An omitted field stays false and may inherit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub context_window_named: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_windows: Vec<NonZeroU64>,
     /// Explicit request-body cap only; `sampling_config_for_model` applies the `api_backend` default so the catalog never persists it.
@@ -3789,6 +3890,10 @@ impl ModelInfo {
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),
+            user_pinned_context_window: false,
+            server_context_window: None,
+            toml_context_window: None,
+            context_window_named: false,
             context_windows: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
@@ -3834,6 +3939,10 @@ impl ModelInfo {
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: entry.context_window,
+            user_pinned_context_window: false,
+            server_context_window: None,
+            toml_context_window: None,
+            context_window_named: entry.context_window_named,
             context_windows: entry.context_windows.clone(),
             max_request_bytes: entry.max_request_bytes,
             auto_compact_threshold_percent: entry.auto_compact_threshold_percent,
@@ -4547,6 +4656,10 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 query_params: IndexMap::new(),
                 env_http_headers: IndexMap::new(),
                 context_window: NonZeroU64::new(200_000).unwrap(),
+                user_pinned_context_window: false,
+                server_context_window: None,
+                toml_context_window: None,
+                context_window_named: false,
                 context_windows: Vec::new(),
                 max_request_bytes: None,
                 auto_compact_threshold_percent: None,
@@ -4781,6 +4894,10 @@ fn resolve_hidden_default_web_search_sampling_config(
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),
+            user_pinned_context_window: false,
+            server_context_window: None,
+            toml_context_window: None,
+            context_window_named: false,
             context_windows: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
